@@ -3,7 +3,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { onelaUpnCandidates } from '../modules/device-migration/onelaUpn'
-import { isOnelaComAddress, onelaComAddressesOf } from '../modules/domain-cutover/coverage'
+import { isOnelaComAddress, onelaComAddressesOf, buildOuihelpIndex, matchOuihelp } from '../modules/domain-cutover/coverage'
 
 const INITIAL = 'onelaservices.onmicrosoft.com'
 
@@ -68,4 +68,16 @@ test('objet sans proxyAddresses : mail puis UPN', () => {
     { address: 'x@onela.com', role: 'upn' },
   ])
   assert.deepEqual(onelaComAddressesOf({ mail: null, proxyAddresses: null }), [])
+})
+
+test('couverture : un objet ONELA est retrouvé dans Entra Ouihelp par sa partie locale en mig.onela.com', () => {
+  const index = buildOuihelpIndex([
+    { id: '1', userPrincipalName: 'laurya.bikindouissanga@mig.onela.com', mail: 'laurya.bikindouissanga@mig.onela.com' },
+    { id: '2', userPrincipalName: 'x@ouihelp.fr', proxyAddresses: ['SMTP:x@ouihelp.fr', 'smtp:agence.lyon@mig.onela.com'] },
+    { id: '3', userPrincipalName: 'autre@ouihelp.fr' },
+  ])
+  // La principale ONELA (pnom) n'existe pas chez Ouihelp, l'adresse secondaire (prenom.nom) oui
+  assert.equal(matchOuihelp(['lbikindou@onela.com', 'laurya.bikindouissanga@onela.com'], index), 'laurya.bikindouissanga@mig.onela.com')
+  assert.equal(matchOuihelp(['agence.lyon@onela.com'], index), 'x@ouihelp.fr')
+  assert.equal(matchOuihelp(['autre@onela.com'], index), null)
 })

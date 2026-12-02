@@ -2,23 +2,29 @@
 
 // ── Contrôle de couverture Google ────────────────────────────────────────────
 
+/** Un objet ONELA qui porte au moins une adresse @onela.com. */
 export interface DomainCoverageRow {
-  address: string
-  /** Rôle de l'adresse sur l'objet ONELA */
-  role: 'principale' | 'secondaire' | 'upn'
   sourceKind: 'user' | 'group' | 'contact'
   sourceName: string
   sourceUpn: string | null
   /** false = compte ONELA désactivé (ancien salarié) : l'adresse reçoit peut-être encore */
   sourceEnabled: boolean | null
-  status: 'compte' | 'alias' | 'groupe' | 'manquante' | 'erreur'
-  googleTarget: string | null
+  /** Ses adresses @onela.com, la principale d'abord */
+  addresses: string[]
+  /**
+   * entra : retrouvé dans Entra Ouihelp en @mig.onela.com (ou @onela.com) — Google suivra par SCIM ;
+   * google : absent d'Entra Ouihelp mais présent chez Google (BAL partagée, liste → groupe) ;
+   * manquante : ni l'un ni l'autre, sera rejetée une fois le MX sur Google.
+   */
+  status: 'entra' | 'google' | 'manquante' | 'erreur'
+  /** Objet Ouihelp ou Google correspondant */
+  target: string | null
   detail: string | null
 }
 
 export interface DomainCoverage {
   generatedAt: string
-  totals: { total: number; compte: number; alias: number; groupe: number; manquante: number; erreur: number }
+  totals: { total: number; entra: number; google: number; manquante: number; erreur: number; addresses: number }
   warnings: string[]
   rows: DomainCoverageRow[]
 }
