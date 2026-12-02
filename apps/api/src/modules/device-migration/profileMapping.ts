@@ -3,6 +3,7 @@ import type { DeviceAgentProfile, MigrationProfileMapping } from '@dsi-app/share
 import { db } from '../../db/index'
 import { getMsToken, ouihelpCreds } from '../../integrations/microsoft/auth'
 import { migrations } from '../migration/schema'
+import { onelaUpnCandidates } from './onelaUpn'
 
 /**
  * Bascule en place : quel profil Windows est conservé, et quel compte Ouihelp en hérite.
@@ -24,6 +25,7 @@ import { migrations } from '../migration/schema'
  * Correspondance ONELA → Ouihelp du profil conservé, dans l'ordre :
  *  1. table `migrations` (création des comptes Ouihelp) : onela_upn / onela_email → goh_upn ;
  *  2. compte Ouihelp dont une adresse (mail ou proxyAddresses) est l'UPN ONELA ;
+ *  (1 et 2 essaient aussi l'adresse @onela.com d'un compte renommé en @onelaservices.onmicrosoft.com)
  *  3. saisie de la DSI à la programmation (prioritaire si fournie).
  */
 
@@ -185,13 +187,19 @@ export async function resolveProfileMap(
         source = 'manual'
         if (!user) throw new Error(`Compte Ouihelp ${wanted} introuvable`)
       } else if (p.upn) {
-        const fromMig = await upnFromAccountMigrations(p.upn)
-        if (fromMig) {
+        // Après le retrait d'onela.com, un compte ONELA est en @onelaservices.onmicrosoft.com :
+        // on cherche aussi sous son ancienne adresse @onela.com (voir onelaUpn.ts)
+        const candidates = onelaUpnCandidates(p.upn)
+        for (const upn of candidates) {
+          const fromMig = await upnFromAccountMigrations(upn)
+          if (!fromMig) continue
           user = await ouihelpUserByUpn(token, fromMig)
           source = 'migration'
+          if (user) break
         }
-        if (!user) {
-          user = await ouihelpUserByAddress(token, p.upn)
+        for (const upn of candidates) {
+          if (user) break
+          user = await ouihelpUserByAddress(token, upn)
           source = 'mail'
         }
         if (!user) throw new Error('Aucun compte Ouihelp correspondant : saisir le compte')

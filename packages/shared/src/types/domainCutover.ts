@@ -1,0 +1,112 @@
+// Module « Bascule onela.com » : retrait du domaine onela.com du tenant ONELA (décembre 2026).
+
+// ── Contrôle de couverture Google ────────────────────────────────────────────
+
+export interface DomainCoverageRow {
+  address: string
+  /** Rôle de l'adresse sur l'objet ONELA */
+  role: 'principale' | 'secondaire' | 'upn'
+  sourceKind: 'user' | 'group' | 'contact'
+  sourceName: string
+  sourceUpn: string | null
+  /** false = compte ONELA désactivé (ancien salarié) : l'adresse reçoit peut-être encore */
+  sourceEnabled: boolean | null
+  status: 'compte' | 'alias' | 'groupe' | 'manquante' | 'erreur'
+  googleTarget: string | null
+  detail: string | null
+}
+
+export interface DomainCoverage {
+  generatedAt: string
+  totals: { total: number; compte: number; alias: number; groupe: number; manquante: number; erreur: number }
+  warnings: string[]
+  rows: DomainCoverageRow[]
+}
+
+// ── Inventaire / vérification (lecture seule) ────────────────────────────────
+
+export interface DomainCutoverInventory {
+  generatedAt: string
+  tenant: { displayName: string; initialDomain: string }
+  domain: string
+  /** Le domaine est-il encore déclaré dans le tenant ONELA ? */
+  domainPresent: boolean
+  sync: { enabled: boolean; lastSyncAt: string | null }
+  /** Sous-domaines déclarés (ex. test-mig.onela.com) : bloquent le retrait du domaine */
+  subdomains: string[]
+  /** Get-MgDomainNameReference, par type d'objet */
+  references: Array<{ type: string; count: number }>
+  /** Destinataires Exchange qui portent encore une adresse du domaine, par type */
+  recipients: Array<{ type: string; count: number; dirSynced: number }>
+  /** Comptes Entra dont l'UPN est encore sur le domaine */
+  upnUsers: { total: number; dirSynced: number }
+  /** Comptes supprimés (corbeille Entra) encore sur le domaine : bloquent aussi le retrait */
+  deletedUsers: number
+  /** Applications dont un URI d'identifiant utilise le domaine (à traiter à la main) */
+  applications: Array<{ displayName: string; appId: string; identifierUris: string[] }>
+  warnings: string[]
+  /** Liste de ce qui empêche encore le retrait du domaine (vide = retrait possible) */
+  blockers: string[]
+}
+
+// ── Exécutions (simulation ou réelle) ────────────────────────────────────────
+
+export type DomainCutoverRunKind = 'simulation' | 'execution'
+export type DomainCutoverRunStatus = 'running' | 'done' | 'error' | 'interrupted'
+export type DomainCutoverActionStatus = 'planned' | 'success' | 'error' | 'skipped' | 'manual'
+export type DomainCutoverObjectKind = 'user' | 'recipient' | 'deleted_user' | 'application' | 'domain'
+
+export interface DomainCutoverRunRecord {
+  id: string
+  kind: DomainCutoverRunKind
+  status: DomainCutoverRunStatus
+  /** Étape en cours, en clair (ex. « UPN des comptes Entra ») */
+  phase: string | null
+  total: number
+  processed: number
+  success: number
+  errors: number
+  skipped: number
+  manual: number
+  initiatedBy: string
+  startedAt: string
+  finishedAt: string | null
+  errorDetails: string | null
+}
+
+export interface DomainCutoverActionRecord {
+  id: string
+  objectKind: DomainCutoverObjectKind
+  objectType: string | null
+  objectName: string
+  action: string
+  before: string | null
+  after: string | null
+  status: DomainCutoverActionStatus
+  detail: string | null
+  createdAt: string
+}
+
+export interface DomainCutoverRunsResponse {
+  runs: DomainCutoverRunRecord[]
+}
+
+export interface DomainCutoverRunDetail {
+  run: DomainCutoverRunRecord
+  actions: DomainCutoverActionRecord[]
+}
+
+export interface StartDomainCutoverRunRequest {
+  kind: DomainCutoverRunKind
+  /** Exigé pour une exécution réelle : le nom du domaine, tapé à la main */
+  confirm?: string
+}
+
+export interface RemoveDomainRequest {
+  confirm: string
+}
+
+export interface RemoveDomainResponse {
+  ok: boolean
+  message: string
+}

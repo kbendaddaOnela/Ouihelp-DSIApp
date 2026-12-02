@@ -148,3 +148,20 @@ export type {
   DeviceAppCatalogResponse,
   UpdateAppRuleRequest,
 } from './types/deviceMigration'
+
+export type {
+  DomainCoverageRow,
+  DomainCoverage,
+  DomainCutoverInventory,
+  DomainCutoverRunKind,
+  DomainCutoverRunStatus,
+  DomainCutoverActionStatus,
+  DomainCutoverObjectKind,
+  DomainCutoverRunRecord,
+  DomainCutoverActionRecord,
+  DomainCutoverRunsResponse,
+  DomainCutoverRunDetail,
+  StartDomainCutoverRunRequest,
+  RemoveDomainRequest,
+  RemoveDomainResponse,
+} from './types/domainCutover'

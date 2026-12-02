@@ -13,6 +13,11 @@ import { onelaContacts } from '../onela-contacts/schema'
 import { pushContactsToUser } from '../onela-contacts/service'
 import type { ParsedContact } from '../onela-contacts/service'
 
+/** Routage onela.com par MailUser ONELA : utile tant que le MX d'onela.com pointe sur Exchange ONELA. */
+export function onelaRoutingEnabled(): boolean {
+  return (process.env['ONELA_ROUTING_ENABLED'] ?? 'true').trim().toLowerCase() !== 'false'
+}
+
 export function parseDelegateMailboxes(raw: string | null): string[] | null {
   if (!raw) return null
   try {
@@ -119,7 +124,14 @@ export async function provisionBackground(id: string, p: ProvisionParams) {
   }
 
   // ── Étape 3 : objet de routage Exchange ONELA (onela.com → Google) ──
-  if (current.stepOnelaRouting !== 'success') {
+  // Décembre 2026 : une fois le MX d'onela.com sur Google, l'alias Google posé à la finalisation
+  // suffit, et après le retrait du domaine du tenant ONELA le MailUser serait refusé (l'étape en
+  // échec bloquerait toute la finalisation Google). ONELA_ROUTING_ENABLED=false → étape sautée.
+  const routingDone = current.stepOnelaRouting === 'success' || current.stepOnelaRouting === 'skipped'
+  if (!routingDone && !onelaRoutingEnabled()) {
+    console.log(`[accounts] ${id} step3 routage ONELA: sauté (ONELA_ROUTING_ENABLED=false)`)
+    await db.update(accountCreations).set({ stepOnelaRouting: 'skipped' }).where(eq(accountCreations.id, id))
+  } else if (!routingDone) {
     await db.update(accountCreations).set({ stepOnelaRouting: 'running' }).where(eq(accountCreations.id, id))
     console.log(`[accounts] ${id} step3 routage ONELA: start (${p.onelaUpn})`)
     try {

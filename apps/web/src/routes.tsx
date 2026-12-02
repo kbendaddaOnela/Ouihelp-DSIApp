@@ -12,6 +12,7 @@ import {
   Network,
   Laptop,
   Ticket,
+  Globe,
   type LucideIcon,
 } from 'lucide-react'
 import type { Permission } from '@dsi-app/shared'
@@ -77,6 +78,14 @@ export const APP_ROUTES: AppRoute[] = [
     requiredPermissions: ['migration:read'],
     inNav: true,
     component: lazy(() => import('@/modules/device-migration/DeviceMigrationPage')),
+  },
+  {
+    path: 'domain-cutover',
+    label: 'Bascule onela.com',
+    icon: Globe,
+    requiredPermissions: ['migration:read'],
+    inNav: true,
+    component: lazy(() => import('@/modules/domain-cutover/DomainCutoverPage')),
   },
   {
     path: 'accounts',
