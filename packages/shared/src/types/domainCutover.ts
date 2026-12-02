@@ -42,6 +42,8 @@ export interface DomainCutoverInventory {
   subdomains: string[]
   /** Get-MgDomainNameReference, par type d'objet */
   references: Array<{ type: string; count: number }>
+  /** false = lecture des références en échec : `references` vide ne veut alors rien dire */
+  referencesRead: boolean
   /** Destinataires Exchange qui portent encore une adresse du domaine, par type */
   recipients: Array<{ type: string; count: number; dirSynced: number }>
   /** Comptes Entra dont l'UPN est encore sur le domaine */

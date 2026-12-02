@@ -60,7 +60,11 @@ export function InventoryPanel({
             <Fact label="Synchro Entra Connect" value={data.sync.enabled ? 'active' : 'coupée'} bad={data.sync.enabled} />
             <Fact label="Comptes avec UPN sur le domaine" value={data.upnUsers.total} />
             <Fact label="Destinataires Exchange" value={recipientsTotal} />
-            <Fact label="Références Entra" value={referencesTotal} />
+            <Fact
+              label="Références Entra"
+              value={data.referencesRead ? referencesTotal : 'non lues'}
+              bad={!data.referencesRead || referencesTotal > 0}
+            />
             <Fact label="Corbeille Entra" value={data.deletedUsers} />
             <Fact label="Sous-domaines" value={data.subdomains.length} bad={data.subdomains.length > 0} />
           </div>

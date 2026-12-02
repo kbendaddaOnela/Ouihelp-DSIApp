@@ -129,6 +129,7 @@ export async function getInventory(): Promise<DomainCutoverInventory> {
   const subdomains = ids.filter((d) => d.endsWith(`.${CUTOVER_DOMAIN}`))
 
   const references = new Map<string, number>()
+  let referencesRead = true
   if (domainPresent) {
     try {
       const refs = await graphList<{ '@odata.type'?: string }>(`/domains/${CUTOVER_DOMAIN}/domainNameReferences`)
@@ -137,6 +138,7 @@ export async function getInventory(): Promise<DomainCutoverInventory> {
         references.set(type, (references.get(type) ?? 0) + 1)
       }
     } catch (e) {
+      referencesRead = false
       warnings.push(`Références du domaine non lues : ${errMsg(e)}`)
     }
   }
@@ -187,6 +189,7 @@ export async function getInventory(): Promise<DomainCutoverInventory> {
     sync: { enabled: org.onPremisesSyncEnabled === true, lastSyncAt: org.onPremisesLastSyncDateTime },
     subdomains,
     references: [...references].map(([type, count]) => ({ type, count })).sort((a, b) => b.count - a.count),
+    referencesRead,
     recipients: [...recipients].map(([type, v]) => ({ type, ...v })).sort((a, b) => b.count - a.count),
     upnUsers: { total: users.length, dirSynced: users.filter((u) => u.onPremisesSyncEnabled).length },
     deletedUsers,
