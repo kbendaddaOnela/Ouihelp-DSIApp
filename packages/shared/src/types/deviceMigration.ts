@@ -181,6 +181,8 @@ export interface MigrationProfileMapping {
    * Absent des bascules programmées avant les profils multiples (= le 1er profil conservé).
    */
   primary?: boolean
+  /** Dernier utilisateur connecté (hors comptes techniques) : indication pour le choix DSI */
+  suggested?: boolean
   /** Compte Ouihelp retenu (profil conservé uniquement) */
   newUpn: string | null
   newSid: string | null
@@ -245,7 +247,8 @@ export interface ScheduleMigrationRequest {
   promptUser?: boolean
   /**
    * Bascule en place : profil principal, conservé et transféré (SID), dont le compte devient
-   * l'utilisateur principal Intune. Absent = le dernier profil connecté.
+   * l'utilisateur principal Intune. Absent = le premier de `extraProfileSids`. Aucun profil
+   * choisi = rien de conservé (la programmation est refusée).
    */
   mainProfileSid?: string | null
   /**
