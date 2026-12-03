@@ -750,7 +750,7 @@ deviceMigrationRouter.post(
       profileMap = await resolveProfileMap(a.report.profiles, targets, mainSid, extraSids)
       const kept = profileMap.filter((m) => m.action === 'migrate')
       if (kept.length === 0)
-        return refuse('Aucun profil d’utilisateur ONELA sur ce poste : rien à transférer')
+        return refuse('Aucun profil conservé : choisir au moins un profil à transférer')
       for (const k of kept) {
         if (k.error) return refuse(`Profil ${k.oldAccount ?? k.oldSid} : ${k.error}`)
         if (!k.newSid)

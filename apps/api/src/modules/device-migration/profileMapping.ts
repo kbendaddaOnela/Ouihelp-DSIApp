@@ -17,6 +17,10 @@ import { onelaUpnCandidates } from './onelaUpn'
  * titulaire retrouve son profil à son retour). Chacun est transféré à son propre compte
  * Ouihelp ; le profil principal donne l'utilisateur principal Intune.
  *
+ * 03/12/2026 : plus de choix automatique, la DSI coche elle-même les profils conservés. Le
+ * dernier connecté n'est plus que signalé (`suggested`) : le retenir d'office laissait un
+ * profil local sans UPN en profil principal, en erreur, à côté du bon profil choisi.
+ *
  * Le transfert (Win32_UserProfile.ChangeOwner, côté agent) demande le SID du compte Ouihelp.
  * Pour un compte Entra, c'est l'attribut `securityIdentifier` (S-1-12-1-…), lisible par Graph
  * avec les droits applicatifs : contrairement au script d'origine, l'utilisateur n'a pas à se
@@ -142,9 +146,10 @@ export function pickMainProfile(
 }
 
 /**
- * Devenir de chaque profil ONELA du poste : le profil principal (le dernier connecté, ou celui
- * imposé par `mainSid`) et ceux de `extraSids` sont conservés et transférés, les autres sont
- * supprimés. `targets` (saisie DSI) : SID → compte Ouihelp d'un profil conservé.
+ * Devenir de chaque profil ONELA du poste : ceux que la DSI a choisis (`mainSid`, le profil
+ * principal, et `extraSids`) sont conservés et transférés, les autres sont supprimés. Sans
+ * `mainSid`, le premier de `extraSids` est le principal. Aucun choix = aucun profil conservé.
+ * `targets` (saisie DSI) : SID → compte Ouihelp d'un profil conservé.
  */
 export async function resolveProfileMap(
   profiles: DeviceAgentProfile[],
@@ -152,8 +157,12 @@ export async function resolveProfileMap(
   mainSid?: string | null,
   extraSids: string[] = []
 ): Promise<MigrationProfileMapping[]> {
-  const main = pickMainProfile(profiles, mainSid)
-  const kept = new Set([main?.sid, ...extraSids].filter((x): x is string => !!x))
+  const present = new Set(onelaProfiles(profiles).map((p) => p.sid))
+  const chosen = [mainSid, ...extraSids].filter((x): x is string => !!x && present.has(x))
+  const primarySid = chosen[0] ?? null
+  const kept = new Set(chosen)
+  // Simple indication pour la DSI : le dernier utilisateur connecté (hors comptes techniques)
+  const suggestedSid = pickMainProfile(profiles)?.sid ?? null
   const c = ouihelpCreds()
   const token = await getMsToken(c.tid, c.cid, c.sec)
   const out: MigrationProfileMapping[] = []
@@ -165,7 +174,8 @@ export async function resolveProfileMap(
       localDataMb: p.localDataMb,
       lastLogonAt: p.lastLogonTime ?? p.lastUseTime,
       action: kept.has(p.sid) ? 'migrate' : 'delete',
-      primary: p.sid === main?.sid,
+      primary: p.sid === primarySid,
+      suggested: p.sid === suggestedSid,
       newUpn: null,
       newSid: null,
       newSam: null,

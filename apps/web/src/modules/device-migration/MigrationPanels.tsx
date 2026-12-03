@@ -213,18 +213,16 @@ const SOURCE_LABEL: Record<NonNullable<MigrationProfileMapping['source']>, strin
 }
 
 /**
- * Profils ONELA du poste. Le profil principal (par défaut le dernier connecté) est conservé et
- * transféré au compte Ouihelp, qui devient l'utilisateur principal Intune. La DSI peut en
- * conserver d'autres (remplaçant d'un salarié absent), chacun repris par son propre compte
- * Ouihelp ; les autres sont supprimés du poste à la bascule, clé de registre et dossier
- * compris. Éditable avant programmation.
+ * Profils ONELA du poste. La DSI coche ceux qu'elle conserve (aucun par défaut ; le dernier
+ * connecté est signalé) : chacun est transféré à son propre compte Ouihelp, le premier choisi
+ * est le profil principal (utilisateur principal Intune). Les autres sont supprimés du poste
+ * à la bascule, clé de registre et dossier compris. Éditable avant programmation.
  */
 function ProfileMap({
   profiles,
   editable,
   targets,
   setTargets,
-  mainSid,
   setMainSid,
   extraSids,
   setExtraSids,
@@ -259,6 +257,19 @@ function ProfileMap({
     setExtraSids(next)
     setMainSid(sid)
   }
+  // Le premier profil conservé est le principal, les suivants s'y ajoutent
+  const keep = (sid: string) => {
+    if (keptCount === 0) setMainSid(sid)
+    else setExtraSids([...extraSids, sid])
+  }
+  // Retirer le principal : le profil conservé suivant prend sa place
+  const unkeep = (sid: string) => {
+    const rest = extraSids.filter((x) => x !== sid)
+    if (sid === primarySid) {
+      setMainSid(rest[0] ?? null)
+      setExtraSids(rest.slice(1))
+    } else setExtraSids(rest)
+  }
   return (
     <table className="w-full">
       <thead>
@@ -283,23 +294,21 @@ function ProfileMap({
                   <span className="text-amber-700">
                     Supprimé du poste (registre et dossier C:\Users)
                   </span>
+                  {editable && p.suggested && (
+                    <span className="text-gray-400">(dernier connecté)</span>
+                  )}
                   {editable && (
-                    <>
-                      <button
-                        className="text-primary-600 hover:underline"
-                        title="Ce profil est conservé en plus du profil principal, et repris par son propre compte Ouihelp (remplacement d'un absent, poste partagé)"
-                        onClick={() => setExtraSids([...extraSids, p.oldSid])}
-                      >
-                        Conserver aussi
-                      </button>
-                      <button
-                        className="text-gray-500 hover:underline"
-                        title="Ce profil remplace le profil principal, qui sera supprimé"
-                        onClick={() => setMainSid(p.oldSid)}
-                      >
-                        Conserver celui-ci à la place
-                      </button>
-                    </>
+                    <button
+                      className="text-primary-600 hover:underline"
+                      title={
+                        keptCount === 0
+                          ? 'Profil transféré à son compte Ouihelp, qui devient l’utilisateur principal Intune'
+                          : 'Profil conservé en plus, repris par son propre compte Ouihelp (remplacement d’un absent, poste partagé)'
+                      }
+                      onClick={() => keep(p.oldSid)}
+                    >
+                      Conserver
+                    </button>
                   )}
                 </span>
               ) : editing === p.oldSid ? (
@@ -328,13 +337,7 @@ function ProfileMap({
                 <span className="flex flex-wrap items-center gap-2">
                   <span className="font-medium text-gray-700">
                     {p.oldSid === primarySid
-                      ? `Conservé${keptCount > 1 ? ', principal' : ''}${
-                          editable
-                            ? mainSid === p.oldSid
-                              ? ' (choix DSI)'
-                              : ' (dernier connecté)'
-                            : ''
-                        }`
+                      ? `Conservé${keptCount > 1 ? ', principal' : ''}`
                       : 'Conservé aussi'}
                     , repris par
                   </span>
@@ -366,22 +369,20 @@ function ProfileMap({
                         </button>
                       )}
                       {p.oldSid !== primarySid && (
-                        <>
-                          <button
-                            className="text-primary-600 hover:underline"
-                            title="Son compte Ouihelp devient l'utilisateur principal Intune du poste"
-                            onClick={() => makePrimary(p.oldSid)}
-                          >
-                            Profil principal
-                          </button>
-                          <button
-                            className="text-gray-500 hover:underline"
-                            onClick={() => setExtraSids(extraSids.filter((x) => x !== p.oldSid))}
-                          >
-                            Ne plus conserver
-                          </button>
-                        </>
+                        <button
+                          className="text-primary-600 hover:underline"
+                          title="Son compte Ouihelp devient l'utilisateur principal Intune du poste"
+                          onClick={() => makePrimary(p.oldSid)}
+                        >
+                          Profil principal
+                        </button>
                       )}
+                      <button
+                        className="text-gray-500 hover:underline"
+                        onClick={() => unkeep(p.oldSid)}
+                      >
+                        Ne plus conserver
+                      </button>
                     </>
                   )}
                 </span>
@@ -504,7 +505,9 @@ export function MigrationPanel({ d, canWrite }: { d: DeviceMigrationRecord; canW
   const previewBlock =
     mode === 'inplace' && preview.data
       ? keptProfiles.length === 0
-        ? 'Aucun profil d’utilisateur ONELA sur ce poste'
+        ? previewProfiles.length === 0
+          ? 'Aucun profil d’utilisateur ONELA sur ce poste'
+          : 'Choisir au moins un profil à conserver'
         : keptError
           ? `Profil ${keptError.oldUpn ?? keptError.oldAccount} : ${
               keptError.error ?? 'compte Ouihelp à choisir'
