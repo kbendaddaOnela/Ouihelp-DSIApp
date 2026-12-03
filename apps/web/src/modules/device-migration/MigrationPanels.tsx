@@ -226,6 +226,7 @@ function ProfileMap({
   setMainSid,
   extraSids,
   setExtraSids,
+  busy = false,
 }: {
   profiles: MigrationProfileMapping[]
   editable: boolean
@@ -235,6 +236,8 @@ function ProfileMap({
   setMainSid: (sid: string | null) => void
   extraSids: string[]
   setExtraSids: (sids: string[]) => void
+  /** Aperçu en cours de recalcul : cases figées le temps de la réponse */
+  busy?: boolean
 }) {
   const [editing, setEditing] = useState<string | null>(null)
   const [value, setValue] = useState('')
@@ -274,6 +277,7 @@ function ProfileMap({
     <table className="w-full">
       <thead>
         <tr className="text-left text-gray-400">
+          {editable && <th className="w-6 py-1 pr-2 font-normal" title="Profil conservé" />}
           <th className="py-1 pr-3 font-normal">Profil ONELA</th>
           <th className="py-1 pr-3 font-normal">Dernière connexion</th>
           <th className="py-1 pr-3 font-normal">Données locales</th>
@@ -283,6 +287,24 @@ function ProfileMap({
       <tbody>
         {profiles.map((p) => (
           <tr key={p.oldSid} className="border-t border-gray-100 align-top">
+            {editable && (
+              <td className="py-1 pr-2">
+                <input
+                  type="checkbox"
+                  className="mt-0.5 cursor-pointer disabled:cursor-wait"
+                  disabled={busy}
+                  title={
+                    p.action === 'migrate'
+                      ? 'Décocher : le profil sera supprimé du poste'
+                      : keptCount === 0
+                        ? 'Cocher : profil transféré à son compte Ouihelp (utilisateur principal Intune)'
+                        : 'Cocher : profil conservé en plus, repris par son propre compte Ouihelp'
+                  }
+                  checked={p.action === 'migrate'}
+                  onChange={() => (p.action === 'migrate' ? unkeep(p.oldSid) : keep(p.oldSid))}
+                />
+              </td>
+            )}
             <td className="py-1 pr-3 font-mono">{p.oldUpn ?? p.oldAccount ?? p.oldSid}</td>
             <td className="py-1 pr-3 text-gray-500">
               {p.lastLogonAt ? new Date(p.lastLogonAt).toLocaleDateString('fr-FR') : '—'}
@@ -296,19 +318,6 @@ function ProfileMap({
                   </span>
                   {editable && p.suggested && (
                     <span className="text-gray-400">(dernier connecté)</span>
-                  )}
-                  {editable && (
-                    <button
-                      className="text-primary-600 hover:underline"
-                      title={
-                        keptCount === 0
-                          ? 'Profil transféré à son compte Ouihelp, qui devient l’utilisateur principal Intune'
-                          : 'Profil conservé en plus, repris par son propre compte Ouihelp (remplacement d’un absent, poste partagé)'
-                      }
-                      onClick={() => keep(p.oldSid)}
-                    >
-                      Conserver
-                    </button>
                   )}
                 </span>
               ) : editing === p.oldSid ? (
@@ -377,12 +386,6 @@ function ProfileMap({
                           Profil principal
                         </button>
                       )}
-                      <button
-                        className="text-gray-500 hover:underline"
-                        onClick={() => unkeep(p.oldSid)}
-                      >
-                        Ne plus conserver
-                      </button>
                     </>
                   )}
                 </span>
@@ -770,6 +773,7 @@ export function MigrationPanel({ d, canWrite }: { d: DeviceMigrationRecord; canW
             }}
             extraSids={extraSids}
             setExtraSids={setExtraSids}
+            busy={preview.isFetching}
           />
         ))
       )}

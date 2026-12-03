@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import type {
   MigrationMode,
   UpdateAppRuleRequest,
@@ -152,6 +152,8 @@ export function useProfilePreview(
     queryKey: ['device-migration-profiles', id, targets, mainProfileSid, extraProfileSids],
     queryFn: () =>
       deviceMigrationApi.previewProfiles(id, targets, mainProfileSid, extraProfileSids),
+    // Cocher / décocher un profil relance l'aperçu : on garde le tableau affiché entre-temps
+    placeholderData: keepPreviousData,
     enabled,
     staleTime: 60_000,
   })
