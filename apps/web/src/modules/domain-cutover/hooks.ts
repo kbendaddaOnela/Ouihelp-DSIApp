@@ -3,12 +3,21 @@ import type { StartDomainCutoverRunRequest, UpdateChecklistItemRequest } from '@
 import { domainCutoverApi } from './api'
 
 /** Inventaire à la demande : il interroge Graph et Exchange (une à deux minutes). */
+// Inventaire et contrôle cochent côté serveur les étapes qu'ils prouvent : on relit la check-list.
 export function useInventory() {
-  return useMutation({ mutationFn: domainCutoverApi.inventory })
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: domainCutoverApi.inventory,
+    onSettled: () => qc.invalidateQueries({ queryKey: ['domain-cutover-checklist'] }),
+  })
 }
 
 export function useCoverage() {
-  return useMutation({ mutationFn: domainCutoverApi.coverage })
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: domainCutoverApi.coverage,
+    onSettled: () => qc.invalidateQueries({ queryKey: ['domain-cutover-checklist'] }),
+  })
 }
 
 export function useRuns() {
@@ -41,7 +50,10 @@ export function useRemoveDomain() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (confirm: string) => domainCutoverApi.removeDomain(confirm),
-    onSettled: () => qc.invalidateQueries({ queryKey: ['domain-cutover-runs'] }),
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: ['domain-cutover-runs'] })
+      qc.invalidateQueries({ queryKey: ['domain-cutover-checklist'] })
+    },
   })
 }
 

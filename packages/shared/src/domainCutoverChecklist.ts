@@ -1,12 +1,14 @@
 // Check-list de la bascule onela.com : toutes les étapes du runbook (docs/plan-bascule-onela-com.md)
 // et de la présentation, dans l'ordre. La définition vit ici (partagée API / web) ; l'état coché
 // est en base (table domain_cutover_checklist), par identifiant d'étape.
+import type { DomainCoverage, DomainCutoverInventory } from './types/domainCutover'
 
 /** Indicateur calculé à partir du dernier inventaire ou contrôle de couverture affiché. */
 export type ChecklistAutoCheck =
   | 'sync-off'
   | 'no-subdomain'
   | 'references-read'
+  | 'inventory-clean'
   | 'coverage-zero'
   | 'no-blockers'
   | 'domain-removed'
@@ -245,7 +247,7 @@ export const DOMAIN_CUTOVER_CHECKLIST: ChecklistPhase[] = [
         id: 'domain-inventory',
         title: 'Inventaire : synchro coupée, plus de sous-domaine, références lisibles',
         where: ['DSI App'],
-        auto: 'sync-off',
+        auto: 'inventory-clean',
       },
       {
         id: 'domain-simulation',
@@ -352,3 +354,91 @@ export const DOMAIN_CUTOVER_CHECKLIST: ChecklistPhase[] = [
 export const DOMAIN_CUTOVER_CHECKLIST_IDS: ReadonlySet<string> = new Set(
   DOMAIN_CUTOVER_CHECKLIST.flatMap((p) => p.items.map((i) => i.id))
 )
+
+/** Libellé de la coche automatique (colonne « Fait par »). */
+export const CHECKLIST_AUTO_BY = 'Vérification automatique'
+
+/**
+ * Indicateurs qui suffisent à prouver l'étape : celle-ci se coche seule quand l'inventaire ou le
+ * contrôle le confirme. « references-read » n'en fait pas partie : lire les références ne prouve
+ * pas que tous les droits sont en place, il reste une simple indication.
+ */
+export const CHECKLIST_AUTO_TICKS: ReadonlySet<ChecklistAutoCheck> = new Set<ChecklistAutoCheck>([
+  'sync-off',
+  'no-subdomain',
+  'inventory-clean',
+  'coverage-zero',
+  'no-blockers',
+  'domain-removed',
+])
+
+/**
+ * État d'un indicateur d'après un inventaire ou un contrôle de couverture : ok = vérifié,
+ * null = la source nécessaire n'a pas été fournie (rien à en conclure).
+ */
+export function evaluateChecklistAuto(
+  check: ChecklistAutoCheck,
+  inv: DomainCutoverInventory | undefined,
+  cov: DomainCoverage | undefined
+): { ok: boolean; label: string } | null {
+  if (check === 'coverage-zero') {
+    if (!cov) return null
+    const left = cov.totals.manquante + cov.totals.erreur
+    // Un avertissement (annuaire Ouihelp ou Google mal lu) empêche de conclure à 0 manquant
+    if (left === 0 && cov.warnings.length > 0) return { ok: false, label: 'Contrôle : 0 manquant, mais avec des avertissements' }
+    return { ok: left === 0, label: left === 0 ? 'Contrôle : 0 manquant' : `Contrôle : ${left} manquant(s) ou en erreur` }
+  }
+  if (!inv) return null
+  switch (check) {
+    case 'sync-off':
+      return { ok: !inv.sync.enabled, label: inv.sync.enabled ? 'Inventaire : synchro encore active' : 'Inventaire : synchro coupée' }
+    case 'no-subdomain':
+      return {
+        ok: inv.subdomains.length === 0,
+        label: inv.subdomains.length === 0 ? 'Inventaire : aucun sous-domaine' : `Inventaire : ${inv.subdomains.join(', ')}`,
+      }
+    case 'references-read':
+      return { ok: inv.referencesRead, label: inv.referencesRead ? 'Inventaire : références lisibles' : 'Inventaire : références non lues (droits)' }
+    case 'inventory-clean': {
+      const missing = [
+        inv.sync.enabled && 'synchro active',
+        inv.subdomains.length > 0 && inv.subdomains.join(', '),
+        !inv.referencesRead && 'références non lues',
+      ].filter(Boolean)
+      return { ok: missing.length === 0, label: missing.length === 0 ? 'Inventaire : prêt' : `Inventaire : ${missing.join(' · ')}` }
+    }
+    case 'no-blockers': {
+      const clean = !inv.domainPresent || (inv.blockers.length === 0 && inv.warnings.length === 0)
+      const label = clean
+        ? 'Inventaire : plus rien ne bloque'
+        : inv.blockers.length > 0
+          ? `Inventaire : ${inv.blockers.length} blocage(s)`
+          : `Inventaire : ${inv.warnings.length} avertissement(s)`
+      return { ok: clean, label }
+    }
+    case 'domain-removed':
+      return { ok: !inv.domainPresent, label: inv.domainPresent ? `Inventaire : ${inv.domain} encore déclaré` : `Inventaire : ${inv.domain} retiré` }
+  }
+}
+
+/**
+ * Coches automatiques à appliquer après un inventaire ou un contrôle : coche ce qui est prouvé, et
+ * ne décoche que ce qui avait été coché automatiquement (une coche à la main n'est jamais retirée).
+ */
+export function planChecklistAutoUpdates(
+  states: ReadonlyArray<{ itemId: string; done: boolean; doneBy: string | null }>,
+  inv: DomainCutoverInventory | undefined,
+  cov: DomainCoverage | undefined
+): Array<{ itemId: string; done: boolean }> {
+  const byId = new Map(states.map((s) => [s.itemId, s]))
+  const updates: Array<{ itemId: string; done: boolean }> = []
+  for (const item of DOMAIN_CUTOVER_CHECKLIST.flatMap((p) => p.items)) {
+    if (!item.auto || !CHECKLIST_AUTO_TICKS.has(item.auto)) continue
+    const result = evaluateChecklistAuto(item.auto, inv, cov)
+    if (!result) continue
+    const cur = byId.get(item.id)
+    if (result.ok && !cur?.done) updates.push({ itemId: item.id, done: true })
+    else if (!result.ok && cur?.done && cur.doneBy === CHECKLIST_AUTO_BY) updates.push({ itemId: item.id, done: false })
+  }
+  return updates
+}

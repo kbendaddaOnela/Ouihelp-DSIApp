@@ -189,6 +189,10 @@ export type {
 export {
   DOMAIN_CUTOVER_CHECKLIST,
   DOMAIN_CUTOVER_CHECKLIST_IDS,
+  CHECKLIST_AUTO_BY,
+  CHECKLIST_AUTO_TICKS,
+  evaluateChecklistAuto,
+  planChecklistAutoUpdates,
   type ChecklistAutoCheck,
   type ChecklistWhere,
   type ChecklistItem,

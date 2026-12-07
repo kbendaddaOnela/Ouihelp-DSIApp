@@ -1,8 +1,10 @@
 import { useMemo, useState } from 'react'
 import { CheckCircle2, ChevronDown, ChevronRight, CircleDashed, ListChecks, Loader2, StickyNote } from 'lucide-react'
 import {
+  CHECKLIST_AUTO_BY,
+  CHECKLIST_AUTO_TICKS,
   DOMAIN_CUTOVER_CHECKLIST,
-  type ChecklistAutoCheck,
+  evaluateChecklistAuto,
   type ChecklistItem,
   type ChecklistItemState,
   type DomainCoverage,
@@ -14,43 +16,6 @@ import { useChecklist, useUpdateChecklistItem } from '../hooks'
 
 const fmt = (iso: string) =>
   new Date(iso).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
-
-/**
- * Indicateur tiré du dernier inventaire / contrôle affiché sur la page : true = vérifié,
- * false = pas encore, null = rien de chargé pour le dire. Ne coche rien tout seul.
- */
-function autoStatus(
-  check: ChecklistAutoCheck,
-  inv: DomainCutoverInventory | undefined,
-  cov: DomainCoverage | undefined
-): { ok: boolean; label: string } | null {
-  if (check === 'coverage-zero') {
-    if (!cov) return null
-    const left = cov.totals.manquante + cov.totals.erreur
-    return { ok: left === 0, label: left === 0 ? 'Contrôle : 0 manquant' : `Contrôle : ${left} manquant(s) ou en erreur` }
-  }
-  if (!inv) return null
-  switch (check) {
-    case 'sync-off':
-      return { ok: !inv.sync.enabled, label: inv.sync.enabled ? 'Inventaire : synchro encore active' : 'Inventaire : synchro coupée' }
-    case 'no-subdomain':
-      return {
-        ok: inv.subdomains.length === 0,
-        label: inv.subdomains.length === 0 ? 'Inventaire : aucun sous-domaine' : `Inventaire : ${inv.subdomains.join(', ')}`,
-      }
-    case 'references-read':
-      return { ok: inv.referencesRead, label: inv.referencesRead ? 'Inventaire : références lisibles' : 'Inventaire : références non lues (droits)' }
-    case 'no-blockers':
-      return {
-        ok: inv.domainPresent ? inv.blockers.length === 0 && inv.warnings.length === 0 : true,
-        label: !inv.domainPresent || (inv.blockers.length === 0 && inv.warnings.length === 0)
-          ? 'Inventaire : plus rien ne bloque'
-          : `Inventaire : ${inv.blockers.length} blocage(s)`,
-      }
-    case 'domain-removed':
-      return { ok: !inv.domainPresent, label: inv.domainPresent ? `Inventaire : ${inv.domain} encore déclaré` : `Inventaire : ${inv.domain} retiré` }
-  }
-}
 
 function ItemRow({
   item,
@@ -69,7 +34,8 @@ function ItemRow({
   const [editing, setEditing] = useState(false)
   const [note, setNote] = useState(state?.note ?? '')
   const done = state?.done ?? false
-  const auto = item.auto ? autoStatus(item.auto, inventory, coverage) : null
+  const auto = item.auto ? evaluateChecklistAuto(item.auto, inventory, coverage) : null
+  const autoTick = item.auto ? CHECKLIST_AUTO_TICKS.has(item.auto) : false
 
   return (
     <li className={cn('flex gap-3 border-t border-gray-100 px-3 py-2.5', done && 'bg-emerald-50/40')}>
@@ -98,6 +64,14 @@ function ItemRow({
               critique
             </span>
           )}
+          {autoTick && (
+            <span
+              className="rounded bg-indigo-50 px-1.5 py-0.5 text-[11px] text-indigo-700"
+              title="Se coche seule quand l’inventaire ou le contrôle le confirme"
+            >
+              auto
+            </span>
+          )}
           {item.where.map((w) => (
             <span key={w} className="rounded bg-gray-100 px-1.5 py-0.5 text-[11px] text-gray-600">
               {w}
@@ -113,7 +87,7 @@ function ItemRow({
           )}
           {done && state?.doneBy && (
             <span className="text-gray-400">
-              Fait par {state.doneBy}
+              {state.doneBy === CHECKLIST_AUTO_BY ? 'Cochée automatiquement' : `Fait par ${state.doneBy}`}
               {state.doneAt && ` le ${fmt(state.doneAt)}`}
             </span>
           )}
@@ -186,8 +160,10 @@ export function ChecklistPanel({
         </span>
       </div>
       <p className="mt-2 text-xs text-gray-500">
-        Toutes les étapes, dans l’ordre, avec l’outil où elles se font. Cochées pour toute l’équipe. Les indications en
-        vert ou orange viennent du dernier inventaire ou contrôle lancé sur cette page : elles ne cochent rien seules.
+        Toutes les étapes, dans l’ordre, avec l’outil où elles se font. Cochées pour toute l’équipe. Les étapes marquées
+        « auto » se cochent seules quand un inventaire ou un contrôle le prouve, et se décochent si ce n’est plus vrai
+        (une coche faite à la main n’est jamais retirée). Les indications vert / orange viennent du dernier inventaire
+        ou contrôle lancé sur cette page.
       </p>
       <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-gray-100">
         <div className="h-full bg-emerald-500 transition-all" style={{ width: `${Math.round((doneCount / all.length) * 100)}%` }} />

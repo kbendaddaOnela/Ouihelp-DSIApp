@@ -10,7 +10,7 @@ import { authMiddleware } from '../../middleware/auth'
 import { loadUserRole, requirePermission } from '../../middleware/rbac'
 import type { RbacVariables } from '../../middleware/rbac'
 import { computeCoverage } from './coverage'
-import { getChecklist, updateChecklistItem } from './checklist'
+import { applyAutoChecks, getChecklist, updateChecklistItem } from './checklist'
 import { CUTOVER_DOMAIN, CutoverError, getInventory, getRun, listRuns, removeDomain, startRun } from './service'
 
 export const domainCutoverRouter = new Hono<{ Variables: RbacVariables }>()
@@ -25,10 +25,19 @@ domainCutoverRouter.onError((err, c) => {
 
 const sameDomain = (v: unknown) => typeof v === 'string' && v.trim().toLowerCase() === CUTOVER_DOMAIN
 
-domainCutoverRouter.get('/inventory', requirePermission('migration:read'), async (c) => c.json(await getInventory()))
+// Chaque inventaire ou contrôle coche dans la check-list les étapes qu'il prouve.
+domainCutoverRouter.get('/inventory', requirePermission('migration:read'), async (c) => {
+  const inventory = await getInventory()
+  await applyAutoChecks({ inventory })
+  return c.json(inventory)
+})
 
 // Lent (une lecture Google par adresse) : appelé à la demande.
-domainCutoverRouter.get('/coverage', requirePermission('migration:read'), async (c) => c.json(await computeCoverage()))
+domainCutoverRouter.get('/coverage', requirePermission('migration:read'), async (c) => {
+  const coverage = await computeCoverage()
+  await applyAutoChecks({ coverage })
+  return c.json(coverage)
+})
 
 domainCutoverRouter.get('/runs', requirePermission('migration:read'), async (c) => c.json({ runs: await listRuns() }))
 
@@ -59,6 +68,9 @@ domainCutoverRouter.post('/remove-domain', requirePermission('domain-cutover:exe
     return c.json({ error: 'Bad Request', message: `Confirmation invalide : taper ${CUTOVER_DOMAIN}` }, 400)
   }
   await removeDomain(c.get('dbUser').email)
+  await updateChecklistItem('domain-remove', true, undefined, c.get('dbUser').email).catch((e) =>
+    console.error('[domain-cutover] coche du retrait impossible', e)
+  )
   return c.json({
     ok: true,
     message: `${CUTOVER_DOMAIN} retiré du tenant ONELA. Il peut être ajouté au tenant Ouihelp (la libération peut prendre quelques minutes).`,

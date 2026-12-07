@@ -2,6 +2,7 @@
 //   pnpm --filter @dsi-app/api test
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import type { DomainCutoverInventory } from '@dsi-app/shared'
 import {
   normalizeRecipient,
   planRecipient,
@@ -145,4 +146,43 @@ test('check-list : identifiants uniques et compatibles avec la colonne item_id',
   assert.equal(new Set(ids).size, ids.length)
   assert.equal(DOMAIN_CUTOVER_CHECKLIST_IDS.size, ids.length)
   for (const id of ids) assert.ok(id.length <= 64 && /^[a-z0-9-]+$/.test(id), id)
+})
+
+test('check-list : coche ce que l’inventaire prouve, ne retire jamais une coche manuelle', async () => {
+  const { planChecklistAutoUpdates, CHECKLIST_AUTO_BY } = await import('@dsi-app/shared')
+  const inv = (over: Partial<DomainCutoverInventory>): DomainCutoverInventory => ({
+    generatedAt: '2026-12-08T00:00:00Z',
+    tenant: { displayName: 'ONELA', initialDomain: 'onelaservices.onmicrosoft.com' },
+    domain: 'onela.com',
+    domainPresent: true,
+    sync: { enabled: false, lastSyncAt: null },
+    subdomains: [],
+    references: [],
+    referencesRead: true,
+    recipients: [],
+    upnUsers: { total: 0, dirSynced: 0 },
+    deletedUsers: 0,
+    applications: [],
+    warnings: [],
+    blockers: ['x'],
+    ...over,
+  })
+
+  const ticks = planChecklistAutoUpdates([], inv({}), undefined)
+  const ids = ticks.map((u) => u.itemId).sort()
+  assert.deepEqual(ids, ['domain-inventory', 'prep-subdomain', 'prep-sync'])
+  assert.ok(ticks.every((u) => u.done))
+
+  // Synchro réactivée : la coche auto saute, la coche manuelle reste
+  const states = [
+    { itemId: 'prep-sync', done: true, doneBy: CHECKLIST_AUTO_BY },
+    { itemId: 'domain-inventory', done: true, doneBy: 'khalid' },
+  ]
+  const back = planChecklistAutoUpdates(states, inv({ sync: { enabled: true, lastSyncAt: null } }), undefined)
+  assert.deepEqual(back.filter((u) => !u.done).map((u) => u.itemId), ['prep-sync'])
+
+  // Couverture avec avertissement : pas de coche
+  const cov = { generatedAt: '', totals: { total: 3, entra: 3, google: 0, manquante: 0, erreur: 0, addresses: 3 }, warnings: ['Groupes Ouihelp non lus'], rows: [] }
+  assert.deepEqual(planChecklistAutoUpdates([], undefined, cov), [])
+  assert.deepEqual(planChecklistAutoUpdates([], undefined, { ...cov, warnings: [] }), [{ itemId: 'prep-coverage', done: true }])
 })
