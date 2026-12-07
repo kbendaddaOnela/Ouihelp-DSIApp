@@ -35,6 +35,7 @@ import {
   type DeviceMigrationRow,
 } from './schema'
 import { parseProfileMap, resolveProfileMap } from './profileMapping'
+import { assignIntuneLicense } from './intuneLicense'
 import { buildAppCatalog } from './appCatalog'
 import { autoTargetName, invalidComputerName, type AgencyCodes } from './naming'
 import {
@@ -627,6 +628,29 @@ function parseTargets(raw: unknown): Record<string, string | null> | null {
   }
   return out
 }
+
+/**
+ * Attribue la licence Intune (EMS E3) à un compte Ouihelp signalé sans licence dans l'aperçu
+ * des profils : la bascule reste bloquée tant que le compte repris n'en a pas.
+ */
+deviceMigrationRouter.post('/licenses/intune', requirePermission('migration:write'), async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as { upn?: unknown }
+  const upn = typeof body.upn === 'string' ? body.upn.trim().toLowerCase() : ''
+  if (!/^[^@\s]+@[^@\s]+$/.test(upn))
+    return c.json({ error: 'Bad Request', message: 'upn : adresse du compte Ouihelp' }, 400)
+  try {
+    const r = await assignIntuneLicense(upn)
+    console.log(
+      `[device-migration] licence ${r.sku} attribuée à ${upn} par ${c.get('dbUser').email}`
+    )
+    return c.json({ ok: true, ...r })
+  } catch (err) {
+    return c.json(
+      { error: 'Conflict', message: err instanceof Error ? err.message : String(err) },
+      409
+    )
+  }
+})
 
 /** Aperçu des profils transférés (bascule en place), avec la saisie DSI éventuelle. */
 deviceMigrationRouter.post(

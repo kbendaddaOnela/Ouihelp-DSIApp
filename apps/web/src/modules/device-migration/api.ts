@@ -52,6 +52,13 @@ export const deviceMigrationApi = {
   scheduleMigration: (id: string, req: ScheduleMigrationRequest) =>
     apiClient.post(`/device-migration/devices/${id}/migration`, req).then((r) => r.data),
 
+  assignIntuneLicense: (upn: string) =>
+    apiClient
+      .post<{ ok: true; sku: string; remaining: number }>('/device-migration/licenses/intune', {
+        upn,
+      })
+      .then((r) => r.data),
+
   previewProfiles: (
     id: string,
     profileTargets: Record<string, string | null>,

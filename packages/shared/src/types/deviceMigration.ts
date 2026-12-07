@@ -192,6 +192,8 @@ export interface MigrationProfileMapping {
   source: 'migration' | 'mail' | 'manual' | null
   /** Correspondance impossible (compte introuvable, désactivé…) */
   error: string | null
+  /** Compte Ouihelp trouvé mais sans licence Intune : la DSI peut l'attribuer depuis l'app */
+  missingLicenseUpn?: string | null
 }
 
 export interface MigrationProfilesResponse {
