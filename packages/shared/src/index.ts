@@ -119,6 +119,20 @@ export type {
 } from './types/offboarding'
 
 export type {
+  MailboxDelegationActionType,
+  MailboxDelegationGoogleUser,
+  MailboxDelegationSearchResponse,
+  MailboxDelegate,
+  MailboxDelegationDetail,
+  AddMailboxDelegateRequest,
+  AddMailboxDelegateResponse,
+  DelegatedMailbox,
+  MailboxDelegationsResponse,
+  MailboxDelegationActionRecord,
+  MailboxDelegationHistoryResponse,
+} from './types/mailboxDelegation'
+
+export type {
   DeviceJoinType,
   DeviceMigrationState,
   DeviceEntraObject,

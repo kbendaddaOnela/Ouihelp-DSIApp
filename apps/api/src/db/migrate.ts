@@ -791,6 +791,23 @@ async function ensureSchemaPatches() {
       )`,
     },
     {
+      table: 'mailbox_delegation_actions',
+      ddl: `CREATE TABLE \`mailbox_delegation_actions\` (
+        \`id\` varchar(36) NOT NULL,
+        \`mailbox_email\` varchar(255) NOT NULL,
+        \`mailbox_display_name\` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+        \`action\` enum('add_delegate','remove_delegate') NOT NULL,
+        \`delegate_email\` varchar(255) NOT NULL,
+        \`status\` enum('success','error') NOT NULL,
+        \`error_details\` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+        \`initiated_by\` varchar(255) NOT NULL,
+        \`created_at\` timestamp NOT NULL DEFAULT (now()),
+        PRIMARY KEY (\`id\`),
+        KEY \`idx_mailbox_delegation_mailbox\` (\`mailbox_email\`),
+        KEY \`idx_mailbox_delegation_created\` (\`created_at\`)
+      )`,
+    },
+    {
       table: 'device_migrations',
       ddl: `CREATE TABLE \`device_migrations\` (
         \`id\` varchar(36) NOT NULL,

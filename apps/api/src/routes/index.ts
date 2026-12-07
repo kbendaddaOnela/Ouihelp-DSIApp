@@ -10,6 +10,7 @@ import { ximiMigrationRouter } from '../modules/sharepoint-ximi/routes'
 import { onelaContactsRouter } from '../modules/onela-contacts/routes'
 import { accountsRouter } from '../modules/accounts/routes'
 import { offboardingRouter } from '../modules/offboarding/routes'
+import { mailboxDelegationRouter } from '../modules/mailbox-delegation/routes'
 import { deviceMigrationRouter } from '../modules/device-migration/routes'
 import { deviceAgentRouter } from '../modules/device-migration/agentRoutes'
 import { domainCutoverRouter } from '../modules/domain-cutover/routes'
@@ -27,6 +28,7 @@ apiRouter.route('/sharepoint-ximi', ximiMigrationRouter)
 apiRouter.route('/onela-contacts', onelaContactsRouter)
 apiRouter.route('/accounts', accountsRouter)
 apiRouter.route('/offboarding', offboardingRouter)
+apiRouter.route('/mailbox-delegation', mailboxDelegationRouter)
 apiRouter.route('/device-migration', deviceMigrationRouter)
 apiRouter.route('/domain-cutover', domainCutoverRouter)
 // Appelé par l'agent installé sur les PC : authentification propre (clé d'enrôlement + jeton par poste)

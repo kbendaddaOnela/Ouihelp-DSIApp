@@ -13,6 +13,7 @@ import {
   Laptop,
   Ticket,
   Globe,
+  MailOpen,
   type LucideIcon,
 } from 'lucide-react'
 import type { Permission } from '@dsi-app/shared'
@@ -102,6 +103,14 @@ export const APP_ROUTES: AppRoute[] = [
     requiredPermissions: ['offboarding:read'],
     inNav: true,
     component: lazy(() => import('@/modules/offboarding/OffboardingPage')),
+  },
+  {
+    path: 'mailbox-delegation',
+    label: 'Délégation des boîtes mails',
+    icon: MailOpen,
+    requiredPermissions: ['mailbox-delegation:read'],
+    inNav: true,
+    component: lazy(() => import('@/modules/mailbox-delegation/MailboxDelegationPage')),
   },
   {
     path: 'inventory',

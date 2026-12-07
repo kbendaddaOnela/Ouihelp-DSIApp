@@ -12,6 +12,8 @@ export type Permission =
   | 'accounts:write'
   | 'offboarding:read'
   | 'offboarding:write'
+  | 'mailbox-delegation:read'
+  | 'mailbox-delegation:write'
   | 'migration:read'
   | 'migration:write'
   // Renommage des objets ONELA et retrait du domaine onela.com : irréversible, admin seulement
@@ -39,6 +41,8 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     'accounts:write',
     'offboarding:read',
     'offboarding:write',
+    'mailbox-delegation:read',
+    'mailbox-delegation:write',
     'migration:read',
     'migration:write',
     'inventory:read',
@@ -58,6 +62,8 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     'accounts:write',
     'offboarding:read',
     'offboarding:write',
+    'mailbox-delegation:read',
+    'mailbox-delegation:write',
     'migration:read',
     'migration:write',
     'inventory:read',
