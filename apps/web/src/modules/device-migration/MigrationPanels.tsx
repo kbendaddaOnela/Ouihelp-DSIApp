@@ -26,6 +26,7 @@ import { CopyButton } from '@/modules/migration/components/CopyButton'
 import { deviceMigrationApi } from './api'
 import {
   useAbandonMigration,
+  useAssignIntuneLicense,
   useClearMigration,
   useResumeMigration,
   useAppCatalog,
@@ -241,6 +242,7 @@ function ProfileMap({
 }) {
   const [editing, setEditing] = useState<string | null>(null)
   const [value, setValue] = useState('')
+  const license = useAssignIntuneLicense()
   if (profiles.length === 0)
     return <p className="text-gray-500">Aucun profil d’utilisateur ONELA sur ce poste.</p>
   const setTarget = (sid: string, upn: string | null | undefined) => {
@@ -354,6 +356,22 @@ function ProfileMap({
                     <span className="font-mono text-gray-800">{p.newUpn}</span>
                   ) : (
                     <span className="text-red-600">{p.error ?? 'compte Ouihelp à choisir'}</span>
+                  )}
+                  {editable && p.missingLicenseUpn && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={license.isPending}
+                      title={`Attribue la licence EMS E3 à ${p.missingLicenseUpn} dans le tenant Ouihelp`}
+                      onClick={() => license.mutate(p.missingLicenseUpn!)}
+                    >
+                      {license.isPending && license.variables === p.missingLicenseUpn
+                        ? 'Attribution…'
+                        : 'Attribuer EMS E3'}
+                    </Button>
+                  )}
+                  {license.error && license.variables === p.missingLicenseUpn && (
+                    <span className="text-red-600">{(license.error as Error).message}</span>
                   )}
                   {p.newUpn && p.source && (
                     <span className="text-gray-400">({SOURCE_LABEL[p.source]})</span>

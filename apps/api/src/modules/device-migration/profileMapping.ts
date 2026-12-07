@@ -228,10 +228,14 @@ export async function resolveProfileMap(
       // Sans licence Intune, le poste s'inscrit (jeton en bloc du PPKG) mais l'utilisateur ne
       // reçoit ni ses stratégies ni ses applications, et ne peut pas en être l'utilisateur principal
       const licensed = await hasIntuneLicense(token, user.id)
-      if (licensed === false)
-        throw new Error(
-          `${user.userPrincipalName} n'a pas de licence Intune (EMS E3 / Microsoft 365) : l'attribuer avant la bascule`
-        )
+      if (licensed === false) {
+        out.push({
+          ...base,
+          error: `${user.userPrincipalName} n'a pas de licence Intune (EMS E3 / Microsoft 365) : l'attribuer avant la bascule`,
+          missingLicenseUpn: user.userPrincipalName.toLowerCase(),
+        })
+        continue
+      }
       if (!user.securityIdentifier?.startsWith('S-1-12-1-'))
         throw new Error(`SID du compte Ouihelp ${user.userPrincipalName} illisible`)
       out.push({

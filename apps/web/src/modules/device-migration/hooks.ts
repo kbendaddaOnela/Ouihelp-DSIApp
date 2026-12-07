@@ -140,6 +140,15 @@ export function useResumeMigration() {
   })
 }
 
+/** Licence Intune attribuée à un compte Ouihelp : l'aperçu des profils est recalculé. */
+export function useAssignIntuneLicense() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: deviceMigrationApi.assignIntuneLicense,
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['device-migration-profiles'] }),
+  })
+}
+
 /** Aperçu des profils transférés ; recalculé quand la saisie DSI change. */
 export function useProfilePreview(
   id: string,
