@@ -138,3 +138,11 @@ test('UPN : renommÃ© en minuscules sur le domaine initial, conflits et routage Ã
   assert.equal(planUser(u, ctx, new Map(), new Set(['u1']))!.status, 'skipped')
   assert.equal(planUser({ ...u, userPrincipalName: 'a@onela.fr' }, ctx, new Map(), new Set()), null)
 })
+
+test('check-list : identifiants uniques et compatibles avec la colonne item_id', async () => {
+  const { DOMAIN_CUTOVER_CHECKLIST, DOMAIN_CUTOVER_CHECKLIST_IDS } = await import('@dsi-app/shared')
+  const ids = DOMAIN_CUTOVER_CHECKLIST.flatMap((p) => p.items.map((i) => i.id))
+  assert.equal(new Set(ids).size, ids.length)
+  assert.equal(DOMAIN_CUTOVER_CHECKLIST_IDS.size, ids.length)
+  for (const id of ids) assert.ok(id.length <= 64 && /^[a-z0-9-]+$/.test(id), id)
+})

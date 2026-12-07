@@ -118,3 +118,22 @@ export interface RemoveDomainResponse {
   ok: boolean
   message: string
 }
+
+// ── Check-list (état coché, partagé par l'équipe) ────────────────────────────
+
+export interface ChecklistItemState {
+  itemId: string
+  done: boolean
+  doneBy: string | null
+  doneAt: string | null
+  note: string | null
+}
+
+export interface ChecklistStateResponse {
+  items: ChecklistItemState[]
+}
+
+export interface UpdateChecklistItemRequest {
+  done: boolean
+  note?: string | null
+}

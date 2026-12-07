@@ -179,3 +179,18 @@ export type {
   RemoveDomainRequest,
   RemoveDomainResponse,
 } from './types/domainCutover'
+
+export type {
+  ChecklistItemState,
+  ChecklistStateResponse,
+  UpdateChecklistItemRequest,
+} from './types/domainCutover'
+
+export {
+  DOMAIN_CUTOVER_CHECKLIST,
+  DOMAIN_CUTOVER_CHECKLIST_IDS,
+  type ChecklistAutoCheck,
+  type ChecklistWhere,
+  type ChecklistItem,
+  type ChecklistPhase,
+} from './domainCutoverChecklist'

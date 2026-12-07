@@ -6,6 +6,9 @@ import type {
   DomainCutoverRunDetail,
   StartDomainCutoverRunRequest,
   RemoveDomainResponse,
+  ChecklistStateResponse,
+  ChecklistItemState,
+  UpdateChecklistItemRequest,
 } from '@dsi-app/shared'
 
 export const domainCutoverApi = {
@@ -26,4 +29,9 @@ export const domainCutoverApi = {
     apiClient
       .post<RemoveDomainResponse>('/domain-cutover/remove-domain', { confirm }, { timeout: 180_000 })
       .then((r) => r.data),
+
+  checklist: () => apiClient.get<ChecklistStateResponse>('/domain-cutover/checklist').then((r) => r.data.items),
+
+  updateChecklistItem: (itemId: string, body: UpdateChecklistItemRequest) =>
+    apiClient.put<ChecklistItemState>(`/domain-cutover/checklist/${itemId}`, body).then((r) => r.data),
 }

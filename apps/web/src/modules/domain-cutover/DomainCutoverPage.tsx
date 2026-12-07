@@ -3,7 +3,8 @@ import { CoveragePanel } from './components/CoveragePanel'
 import { InventoryPanel } from './components/InventoryPanel'
 import { RunsPanel } from './components/RunsPanel'
 import { RemovePanel } from './components/RemovePanel'
-import { useInventory } from './hooks'
+import { ChecklistPanel } from './components/ChecklistPanel'
+import { useCoverage, useInventory } from './hooks'
 
 const STEPS = [
   { n: 1, title: 'Couverture Google', text: '0 adresse manquante avant le MX' },
@@ -19,6 +20,8 @@ const STEPS = [
  */
 export default function DomainCutoverPage() {
   const inventory = useInventory()
+  // Remontés ici : la check-list lit le dernier inventaire et le dernier contrôle de couverture
+  const coverage = useCoverage()
   const domain = inventory.data?.domain ?? 'onela.com'
 
   return (
@@ -47,7 +50,8 @@ export default function DomainCutoverPage() {
         </ol>
       </header>
 
-      <CoveragePanel />
+      <ChecklistPanel inventory={inventory.data} coverage={coverage.data} />
+      <CoveragePanel check={coverage} />
       <InventoryPanel
         data={inventory.data}
         pending={inventory.isPending}

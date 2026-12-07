@@ -1,4 +1,4 @@
-import { mysqlTable, varchar, mysqlEnum, timestamp, text, int, index } from 'drizzle-orm/mysql-core'
+import { mysqlTable, varchar, mysqlEnum, timestamp, text, int, index, boolean } from 'drizzle-orm/mysql-core'
 
 /**
  * Exécutions du module « Bascule onela.com » : une simulation ou une exécution réelle du
@@ -47,3 +47,13 @@ export const domainCutoverActions = mysqlTable(
 
 export type DomainCutoverRun = typeof domainCutoverRuns.$inferSelect
 export type DomainCutoverAction = typeof domainCutoverActions.$inferSelect
+
+/** État de la check-list de bascule : une ligne par étape cochée ou annotée. */
+export const domainCutoverChecklist = mysqlTable('domain_cutover_checklist', {
+  itemId: varchar('item_id', { length: 64 }).primaryKey(),
+  done: boolean('done').notNull().default(false),
+  doneBy: varchar('done_by', { length: 255 }),
+  doneAt: timestamp('done_at'),
+  note: text('note'),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+})

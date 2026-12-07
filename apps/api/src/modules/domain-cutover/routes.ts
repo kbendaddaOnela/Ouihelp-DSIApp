@@ -4,12 +4,13 @@
 // Exécution réelle et retrait du domaine : domain-cutover:execute (admin), avec le nom du
 // domaine tapé à la main en confirmation. Une simulation ne modifie rien : migration:write.
 import { Hono } from 'hono'
-import type { StartDomainCutoverRunRequest, RemoveDomainRequest } from '@dsi-app/shared'
-import { hasPermission } from '@dsi-app/shared'
+import type { StartDomainCutoverRunRequest, RemoveDomainRequest, UpdateChecklistItemRequest } from '@dsi-app/shared'
+import { hasPermission, DOMAIN_CUTOVER_CHECKLIST_IDS } from '@dsi-app/shared'
 import { authMiddleware } from '../../middleware/auth'
 import { loadUserRole, requirePermission } from '../../middleware/rbac'
 import type { RbacVariables } from '../../middleware/rbac'
 import { computeCoverage } from './coverage'
+import { getChecklist, updateChecklistItem } from './checklist'
 import { CUTOVER_DOMAIN, CutoverError, getInventory, getRun, listRuns, removeDomain, startRun } from './service'
 
 export const domainCutoverRouter = new Hono<{ Variables: RbacVariables }>()
@@ -62,4 +63,19 @@ domainCutoverRouter.post('/remove-domain', requirePermission('domain-cutover:exe
     ok: true,
     message: `${CUTOVER_DOMAIN} retiré du tenant ONELA. Il peut être ajouté au tenant Ouihelp (la libération peut prendre quelques minutes).`,
   })
+})
+
+// ── Check-list de bascule (état partagé par l'équipe) ──
+
+domainCutoverRouter.get('/checklist', requirePermission('migration:read'), async (c) => c.json({ items: await getChecklist() }))
+
+domainCutoverRouter.put('/checklist/:itemId', requirePermission('migration:write'), async (c) => {
+  const itemId = c.req.param('itemId')
+  if (!DOMAIN_CUTOVER_CHECKLIST_IDS.has(itemId)) {
+    return c.json({ error: 'Not Found', message: 'Étape inconnue' }, 404)
+  }
+  const body = (await c.req.json().catch(() => ({}))) as Partial<UpdateChecklistItemRequest>
+  if (typeof body.done !== 'boolean') return c.json({ error: 'Bad Request', message: 'done (booléen) attendu' }, 400)
+  const note = typeof body.note === 'string' ? body.note.slice(0, 2000) : body.note === null ? null : undefined
+  return c.json(await updateChecklistItem(itemId, body.done, note, c.get('dbUser').email))
 })

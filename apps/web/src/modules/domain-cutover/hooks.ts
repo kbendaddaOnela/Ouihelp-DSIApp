@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { StartDomainCutoverRunRequest } from '@dsi-app/shared'
+import type { StartDomainCutoverRunRequest, UpdateChecklistItemRequest } from '@dsi-app/shared'
 import { domainCutoverApi } from './api'
 
 /** Inventaire à la demande : il interroge Graph et Exchange (une à deux minutes). */
@@ -42,5 +42,23 @@ export function useRemoveDomain() {
   return useMutation({
     mutationFn: (confirm: string) => domainCutoverApi.removeDomain(confirm),
     onSettled: () => qc.invalidateQueries({ queryKey: ['domain-cutover-runs'] }),
+  })
+}
+
+export function useChecklist() {
+  return useQuery({
+    queryKey: ['domain-cutover-checklist'],
+    queryFn: domainCutoverApi.checklist,
+    // L'équipe coche en parallèle : rafraîchi toutes les 30 s
+    refetchInterval: 30_000,
+  })
+}
+
+export function useUpdateChecklistItem() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ itemId, ...body }: UpdateChecklistItemRequest & { itemId: string }) =>
+      domainCutoverApi.updateChecklistItem(itemId, body),
+    onSettled: () => qc.invalidateQueries({ queryKey: ['domain-cutover-checklist'] }),
   })
 }

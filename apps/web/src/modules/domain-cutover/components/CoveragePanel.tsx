@@ -2,7 +2,7 @@ import { useMemo, useState, type ReactNode } from 'react'
 import { Download, Globe, Loader2, Play } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { DomainCoverage, DomainCoverageRow } from '@dsi-app/shared'
-import { useCoverage } from '../hooks'
+import type { useCoverage } from '../hooks'
 
 /**
  * Chaque objet ONELA qui porte une adresse @onela.com doit avoir son équivalent AVANT de pointer
@@ -86,8 +86,7 @@ function Chip({
   )
 }
 
-export function CoveragePanel() {
-  const check = useCoverage()
+export function CoveragePanel({ check }: { check: ReturnType<typeof useCoverage> }) {
   const data = check.data
   const [filter, setFilter] = useState<Filter>('manquante')
   const [hideDisabled, setHideDisabled] = useState(false)

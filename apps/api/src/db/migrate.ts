@@ -956,6 +956,18 @@ async function ensureSchemaPatches() {
         KEY \`domain_cutover_actions_run_idx\` (\`run_id\`)
       )`,
     },
+    {
+      table: 'domain_cutover_checklist',
+      ddl: `CREATE TABLE \`domain_cutover_checklist\` (
+        \`item_id\` varchar(64) NOT NULL,
+        \`done\` boolean NOT NULL DEFAULT false,
+        \`done_by\` varchar(255),
+        \`done_at\` timestamp NULL,
+        \`note\` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+        \`updated_at\` timestamp NOT NULL DEFAULT (now()),
+        PRIMARY KEY (\`item_id\`)
+      )`,
+    },
   ]
   for (const p of tablePatches) {
     try {
