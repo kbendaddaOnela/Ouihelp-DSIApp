@@ -3,8 +3,9 @@
 //
 // Règle : chaque objet ONELA quitte onela.com en gardant la partie locale de son adresse
 // principale (AREGOUFFRE@onela.com → aregouffre@onelaservices.onmicrosoft.com) ; TOUTES ses
-// adresses @onela.com, alias compris, sont retirées. Les autres adresses (onela.fr, X500, SIP,
-// SPO…) sont conservées telles quelles.
+// adresses @onela.com, alias compris, sont retirées, ainsi que ses adresses SIP @onela.com (Skype /
+// Teams : Microsoft refuse de retirer un domaine encore porté par une adresse SIP). Les autres
+// adresses (onela.fr, X500, SPO…) sont conservées telles quelles.
 
 export interface CutoverContext {
   domain: string
@@ -33,6 +34,11 @@ export function newAddressFor(address: string, initialDomain: string): string {
 
 const smtpOf = (proxy: string): string | null => {
   const m = /^smtp:(.+)$/i.exec(proxy)
+  return m ? m[1]!.trim() : null
+}
+
+const sipOf = (proxy: string): string | null => {
+  const m = /^sip:(.+)$/i.exec(proxy)
   return m ? m[1]!.trim() : null
 }
 
@@ -75,6 +81,11 @@ export function normalizeRecipient(raw: Record<string, unknown>): ExoRecipient |
 
 export function domainAddressesOf(r: Pick<ExoRecipient, 'emailAddresses'>, domain: string): string[] {
   return r.emailAddresses.map(smtpOf).filter((a): a is string => !!a && isOnDomain(a, domain))
+}
+
+/** Adresses SIP (Skype / Teams) sur le domaine, préfixe « SIP: » compris. */
+export function domainSipAddressesOf(r: Pick<ExoRecipient, 'emailAddresses'>, domain: string): string[] {
+  return r.emailAddresses.filter((p) => isOnDomain(sipOf(p), domain))
 }
 
 export type PlannedStatus = 'planned' | 'skipped' | 'manual'
@@ -120,8 +131,9 @@ export function planRecipient(
   takenAddresses: Map<string, string>
 ): PlannedChange | null {
   const onDomain = domainAddressesOf(r, ctx.domain)
+  const sipOnDomain = domainSipAddressesOf(r, ctx.domain)
   const primaryOnDomain = isOnDomain(r.primarySmtpAddress, ctx.domain)
-  if (onDomain.length === 0 && !primaryOnDomain) return null
+  if (onDomain.length === 0 && sipOnDomain.length === 0 && !primaryOnDomain) return null
 
   const syncNote = r.isDirSynced ? 'synchronisé depuis l’AD pour l’instant' : null
   if (r.isDirSynced && !ctx.previewSynced) {
@@ -146,7 +158,7 @@ export function planRecipient(
 
   const target = SET_CMDLET[r.type]
   if (!target) {
-    return { status: 'manual', action: 'à traiter à la main', before: onDomain.join(' '), after: null, detail: `type ${r.type} non pris en charge` }
+    return { status: 'manual', action: 'à traiter à la main', before: [...onDomain, ...sipOnDomain].join(' '), after: null, detail: `type ${r.type} non pris en charge` }
   }
   if (r.type === 'MailContact' && primaryOnDomain) {
     return { status: 'manual', action: 'à traiter à la main', before: r.primarySmtpAddress, after: null, detail: 'contact dont l’adresse principale est sur le domaine' }
@@ -168,6 +180,7 @@ export function planRecipient(
   // Liste complète : nouvelle principale, puis tout ce qui n'est ni sur le domaine ni la
   // nouvelle principale (les autres types de proxy sont repris tels quels).
   const kept = r.emailAddresses.filter((p) => {
+    if (isOnDomain(sipOf(p), ctx.domain)) return false
     const a = smtpOf(p)
     if (!a) return true
     return !isOnDomain(a, ctx.domain) && a.toLowerCase() !== newPrimary.toLowerCase()
@@ -176,8 +189,16 @@ export function planRecipient(
 
   return {
     status: 'planned',
-    action: primaryOnDomain ? 'nouvelle adresse principale, adresses du domaine retirées' : 'adresses du domaine retirées',
-    before: [r.primarySmtpAddress, ...onDomain.filter((a) => a.toLowerCase() !== r.primarySmtpAddress.toLowerCase())].join(' '),
+    action: primaryOnDomain
+      ? 'nouvelle adresse principale, adresses du domaine retirées'
+      : onDomain.length > 0
+        ? 'adresses du domaine retirées'
+        : 'adresses SIP du domaine retirées',
+    before: [
+      r.primarySmtpAddress,
+      ...onDomain.filter((a) => a.toLowerCase() !== r.primarySmtpAddress.toLowerCase()),
+      ...sipOnDomain,
+    ].join(' '),
     after: newPrimary,
     detail: syncNote,
     exec: { kind: 'exchange', cmdlet: target.cmdlet, params: { Identity: r.id, EmailAddresses: newList, ...target.extra } },

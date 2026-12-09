@@ -10,7 +10,8 @@ import type { useCoverage } from '../hooks'
  * directement chez Google (BAL partagées, listes). Sinon l'expéditeur reçoit un rejet.
  */
 type Status = DomainCoverageRow['status']
-type Filter = Status | 'all' | 'covered'
+type Mx = DomainCoverageRow['mx']
+type Filter = Status | 'all' | 'covered' | `mx-${Mx}`
 
 const STATUS_LABEL: Record<Status, string> = {
   entra: 'Entra Ouihelp',
@@ -26,6 +27,18 @@ const STATUS_CLS: Record<Status, string> = {
   erreur: 'text-amber-700',
 }
 
+const MX_LABEL: Record<Mx, string> = {
+  ok: 'Acceptée',
+  'a-confirmer': 'À confirmer',
+  refusee: 'Refusée',
+}
+
+const MX_CLS: Record<Mx, string> = {
+  ok: 'text-emerald-700',
+  'a-confirmer': 'text-amber-700',
+  refusee: 'text-red-700',
+}
+
 const KIND_LABEL: Record<DomainCoverageRow['sourceKind'], string> = {
   user: 'Utilisateur / BAL',
   group: 'Groupe',
@@ -39,7 +52,19 @@ function downloadCsv(data: DomainCoverage, rows: DomainCoverageRow[]) {
     if (/^[=+\-@]/.test(s)) s = `'${s}`
     return `"${s.replace(/"/g, '""')}"`
   }
-  const header = ['Objet ONELA', 'Type', 'Adresses @onela.com', 'UPN ONELA', 'Compte ONELA actif', 'Statut', 'Correspondance', 'Détail']
+  const header = [
+    'Objet ONELA',
+    'Type',
+    'Adresses @onela.com',
+    'UPN ONELA',
+    'Compte ONELA actif',
+    'Statut',
+    'Correspondance',
+    'Détail',
+    'Gmail après bascule MX',
+    'Reçu par (Google)',
+    'Adresses refusées par Gmail',
+  ]
   const lines = [
     header.join(';'),
     ...rows.map((r) =>
@@ -52,6 +77,9 @@ function downloadCsv(data: DomainCoverage, rows: DomainCoverageRow[]) {
         esc(STATUS_LABEL[r.status]),
         esc(r.target),
         esc(r.detail),
+        esc(MX_LABEL[r.mx]),
+        esc(r.mxTarget),
+        esc(r.mxRefused.join(' ')),
       ].join(';')
     ),
   ]
@@ -88,7 +116,7 @@ function Chip({
 
 export function CoveragePanel({ check }: { check: ReturnType<typeof useCoverage> }) {
   const data = check.data
-  const [filter, setFilter] = useState<Filter>('manquante')
+  const [filter, setFilter] = useState<Filter>('mx-refusee')
   const [hideDisabled, setHideDisabled] = useState(false)
 
   const shown = useMemo(() => {
@@ -96,7 +124,11 @@ export function CoveragePanel({ check }: { check: ReturnType<typeof useCoverage>
     return data.rows.filter(
       (r) =>
         (filter === 'all' ||
-          (filter === 'covered' ? r.status === 'entra' || r.status === 'google' : r.status === filter)) &&
+          (filter === 'covered'
+            ? r.status === 'entra' || r.status === 'google'
+            : filter.startsWith('mx-')
+              ? `mx-${r.mx}` === filter
+              : r.status === filter)) &&
         !(hideDisabled && r.sourceEnabled === false)
     )
   }, [data, filter, hideDisabled])
@@ -131,8 +163,10 @@ export function CoveragePanel({ check }: { check: ReturnType<typeof useCoverage>
 
       <p className="mt-2 text-xs text-gray-500">
         Pour chaque objet ONELA portant une adresse @onela.com : cherche la même partie locale en @mig.onela.com dans
-        Entra Ouihelp (Google suivra par SCIM), sinon directement chez Google (BAL partagées, listes). Un objet
-        « manquant » sera rejeté dès que le MX pointera sur Google. Compter une à deux minutes.
+        Entra Ouihelp (Google suivra par SCIM), sinon directement chez Google (BAL partagées, listes). En plus, chaque
+        adresse @onela.com est cherchée telle quelle dans l’annuaire Google : c’est ce que Gmail acceptera une fois
+        le MX basculé. « Refusée » = rejet à l’expéditeur. « À confirmer » = n’existe qu’en @mig.onela.com, acceptée
+        seulement si onela.com est domaine alias de mig.onela.com dans la console Google. Compter une à deux minutes.
       </p>
 
       {check.isError && (
@@ -166,6 +200,29 @@ export function CoveragePanel({ check }: { check: ReturnType<typeof useCoverage>
             >
               {data.totals.manquante} manquants
             </Chip>
+            <span className="ml-1 text-gray-400">Gmail :</span>
+            <Chip
+              active={filter === 'mx-refusee'}
+              onClick={() => setFilter('mx-refusee')}
+              className={cn(
+                'font-medium',
+                data.totals.mxRefused > 0 ? 'bg-red-50 text-red-700 hover:bg-red-100' : 'bg-emerald-50 text-emerald-700'
+              )}
+            >
+              {data.totals.mxRefused} refusés
+            </Chip>
+            <Chip
+              active={filter === 'mx-a-confirmer'}
+              onClick={() => setFilter('mx-a-confirmer')}
+              className={
+                data.totals.mxToConfirm > 0 ? 'bg-amber-50 text-amber-700 hover:bg-amber-100' : 'bg-emerald-50 text-emerald-700'
+              }
+            >
+              {data.totals.mxToConfirm} à confirmer
+            </Chip>
+            <Chip active={filter === 'mx-ok'} onClick={() => setFilter('mx-ok')} className="bg-emerald-50 text-emerald-700 hover:bg-emerald-100">
+              {data.totals.mxOk} acceptés
+            </Chip>
             {data.totals.erreur > 0 && (
               <Chip active={filter === 'erreur'} onClick={() => setFilter('erreur')} className="bg-amber-50 text-amber-700 hover:bg-amber-100">
                 {data.totals.erreur} en erreur
@@ -190,6 +247,7 @@ export function CoveragePanel({ check }: { check: ReturnType<typeof useCoverage>
                   <th className="px-2 py-1 font-medium">Objet ONELA</th>
                   <th className="px-2 py-1 font-medium">Adresses @onela.com</th>
                   <th className="px-2 py-1 font-medium">Statut</th>
+                  <th className="px-2 py-1 font-medium">Gmail après bascule</th>
                 </tr>
               </thead>
               <tbody>
@@ -213,6 +271,13 @@ export function CoveragePanel({ check }: { check: ReturnType<typeof useCoverage>
                       {STATUS_LABEL[r.status]}
                       {r.target && <span className="block font-mono text-gray-500">{r.target}</span>}
                       {r.detail && <span className="block text-gray-400">{r.detail}</span>}
+                    </td>
+                    <td className={cn('px-2 py-1', MX_CLS[r.mx])}>
+                      {MX_LABEL[r.mx]}
+                      {r.mxRefused.length > 0 && (
+                        <span className="block font-mono text-red-600">{r.mxRefused.join(' ')}</span>
+                      )}
+                      {r.mx !== 'refusee' && r.mxTarget && <span className="block font-mono text-gray-500">{r.mxTarget}</span>}
                     </td>
                   </tr>
                 ))}

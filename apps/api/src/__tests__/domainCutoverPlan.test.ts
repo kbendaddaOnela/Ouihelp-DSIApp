@@ -162,6 +162,7 @@ test('check-list : coche ce que l’inventaire prouve, ne retire jamais une coch
     recipients: [],
     upnUsers: { total: 0, dirSynced: 0 },
     deletedUsers: 0,
+    sipAddresses: 0,
     applications: [],
     warnings: [],
     blockers: ['x'],
@@ -182,7 +183,40 @@ test('check-list : coche ce que l’inventaire prouve, ne retire jamais une coch
   assert.deepEqual(back.filter((u) => !u.done).map((u) => u.itemId), ['prep-sync'])
 
   // Couverture avec avertissement : pas de coche
-  const cov = { generatedAt: '', totals: { total: 3, entra: 3, google: 0, manquante: 0, erreur: 0, addresses: 3 }, warnings: ['Groupes Ouihelp non lus'], rows: [] }
+  const cov = { generatedAt: '', totals: { total: 3, entra: 3, google: 0, manquante: 0, erreur: 0, addresses: 3, mxOk: 3, mxToConfirm: 0, mxRefused: 0 }, warnings: ['Groupes Ouihelp non lus'], rows: [] }
   assert.deepEqual(planChecklistAutoUpdates([], undefined, cov), [])
   assert.deepEqual(planChecklistAutoUpdates([], undefined, { ...cov, warnings: [] }), [{ itemId: 'prep-coverage', done: true }])
+})
+
+test('check-list : la couverture ne coche pas si Gmail refusera ou si c’est à confirmer', async () => {
+  const { planChecklistAutoUpdates } = await import('@dsi-app/shared')
+  const base = { total: 3, entra: 3, google: 0, manquante: 0, erreur: 0, addresses: 3, mxOk: 2, mxToConfirm: 0, mxRefused: 1 }
+  const cov = (totals: typeof base) => ({ generatedAt: '', totals, warnings: [], rows: [] })
+  assert.deepEqual(planChecklistAutoUpdates([], undefined, cov(base)), [])
+  assert.deepEqual(planChecklistAutoUpdates([], undefined, cov({ ...base, mxRefused: 0, mxToConfirm: 1 })), [])
+})
+
+test('renommage : les adresses SIP @onela.com sont retirées, les autres gardées', () => {
+  const r = mailbox({
+    primarySmtpAddress: 'jdupont@onela.com',
+    emailAddresses: ['SMTP:jdupont@onela.com', 'SIP:jdupont@onela.com', 'SIP:jdupont@onela.fr', 'X500:/o=ExchangeLabs/cn=x'],
+  })
+  const plan = planRecipient(r, ctx, new Map())
+  assert.equal(plan?.status, 'planned')
+  assert.ok(plan?.exec?.kind === 'exchange')
+  const list = (plan.exec.params as { EmailAddresses: string[] }).EmailAddresses
+  assert.ok(!list.some((p) => /^sip:.*@onela\.com$/i.test(p)))
+  assert.ok(list.includes('SIP:jdupont@onela.fr'))
+  assert.ok(list.includes('X500:/o=ExchangeLabs/cn=x'))
+  assert.match(plan!.before!, /SIP:jdupont@onela\.com/)
+
+  // Objet dont seule l'adresse SIP est sur le domaine : il est quand même traité
+  const sipOnly = planRecipient(
+    mailbox({ primarySmtpAddress: 'a@onela.fr', emailAddresses: ['SMTP:a@onela.fr', 'sip:a@onela.com'] }),
+    ctx,
+    new Map()
+  )
+  assert.equal(sipOnly?.action, 'adresses SIP du domaine retirées')
+  assert.ok(sipOnly?.exec?.kind === 'exchange')
+  assert.deepEqual((sipOnly.exec.params as { EmailAddresses: string[] }).EmailAddresses, ['SMTP:a@onela.fr'])
 })

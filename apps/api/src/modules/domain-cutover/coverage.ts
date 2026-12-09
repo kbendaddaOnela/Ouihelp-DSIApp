@@ -11,19 +11,23 @@
 //      des BAL partagées et des listes, migrées en groupes Google hors SCIM.
 //   3. Sinon : manquant.
 //
+// Indépendamment, chaque adresse @onela.com est cherchée telle quelle dans l'annuaire Google
+// (comptes, groupes, alias, alias de domaine) : c'est ce que Gmail acceptera une fois le MX
+// basculé (champ mx). L'annuaire Google est chargé en entier (quelques pages), pas adresse par
+// adresse : rapide, et sans risque de quota.
+//
 // Lecture seule partout. Les droits Graph ONELA manquants (Group.Read.All, OrgContact.Read.All)
 // ne font pas échouer le contrôle : la source concernée est signalée en avertissement.
 import type { DomainCoverage, DomainCoverageRow } from '@dsi-app/shared'
 import { getMsToken, getOnelaToken, ouihelpCreds } from '../../integrations/microsoft/auth'
 import { getGoogleAccessTokenForUser } from '../../integrations/google/directory'
-import { getGoogleUser } from '../../integrations/google/users'
 import { fetchWithTimeout } from '../../lib/httpClient'
-import { mapLimit } from '../../lib/mapLimit'
 
 const GRAPH = 'https://graph.microsoft.com/v1.0'
 const DOMAIN = 'onela.com'
 const MIG_DOMAIN = `${process.env['TRANSITION_DOMAIN_PREFIX'] ?? 'mig'}.${DOMAIN}`
 const SCOPE_DIRECTORY_GROUP = 'https://www.googleapis.com/auth/admin.directory.group'
+const SCOPE_DIRECTORY_USER = 'https://www.googleapis.com/auth/admin.directory.user'
 
 type SourceKind = DomainCoverageRow['sourceKind']
 type AddressRole = 'principale' | 'secondaire' | 'upn'
@@ -137,32 +141,100 @@ async function loadOuihelpObjects(warnings: string[]): Promise<DirectoryObject[]
   return results.flat()
 }
 
-async function googleGroupEmail(address: string): Promise<string | null> {
-  const admin = process.env['GOOGLE_ADMIN_EMAIL']
-  if (!admin) throw new Error('GOOGLE_ADMIN_EMAIL manquant')
-  const token = await getGoogleAccessTokenForUser(admin, SCOPE_DIRECTORY_GROUP)
-  const res = await fetchWithTimeout(
-    `https://admin.googleapis.com/admin/directory/v1/groups/${encodeURIComponent(address)}`,
-    { headers: { Authorization: `Bearer ${token}` } }
-  )
-  // 404 : pas de groupe. 403 / 400 : l'adresse appartient à un compte, pas à un groupe.
-  if (res.status === 404 || res.status === 403 || res.status === 400) return null
-  if (!res.ok) throw new Error(`Google groupe ${address} : HTTP ${res.status}`)
-  return ((await res.json()) as { email: string }).email.toLowerCase()
+// ── Annuaire Google : ce que Gmail acceptera ────────────────────────────────
+
+export interface GoogleDirectoryEntry {
+  /** Adresse principale du compte ou du groupe */
+  email: string
+  aliases?: string[] | null
+  /** Adresses dans les domaines alias (gérées par Google) */
+  nonEditableAliases?: string[] | null
+  suspended?: boolean | null
+}
+
+export interface GoogleRecipient {
+  target: string
+  suspended: boolean
+}
+
+/** Index adresse (minuscules) → compte ou groupe Google qui la reçoit. */
+export function buildGoogleIndex(entries: GoogleDirectoryEntry[]): Map<string, GoogleRecipient> {
+  const index = new Map<string, GoogleRecipient>()
+  for (const e of entries) {
+    const target = e.email.toLowerCase()
+    const value = { target, suspended: e.suspended === true }
+    for (const a of [e.email, ...(e.aliases ?? []), ...(e.nonEditableAliases ?? [])]) {
+      const key = a.trim().toLowerCase()
+      // Un compte actif l'emporte sur un compte suspendu qui porterait la même adresse
+      if (!index.has(key) || index.get(key)!.suspended) index.set(key, value)
+    }
+  }
+  return index
 }
 
 /**
- * Google : compte, alias ou groupe. Les API utilisateur répondent 400 « Type not supported:
- * userKey » quand l'adresse est celle d'un GROUPE : ce n'est pas une erreur, on passe aux groupes.
+ * Acceptation par Gmail des adresses @onela.com d'un objet. Une adresse absente telle quelle mais
+ * présente en @mig.onela.com n'est acceptée que si onela.com est un domaine alias de mig.onela.com
+ * chez Google : « à confirmer ».
  */
-async function lookupGoogle(address: string): Promise<string | null> {
-  try {
-    const user = await getGoogleUser(address)
-    if (user) return user.primaryEmail.toLowerCase()
-  } catch (err) {
-    if (!/Type not supported|\(400\)/i.test(err instanceof Error ? err.message : String(err))) throw err
+export function evaluateMx(
+  addresses: string[],
+  index: Map<string, GoogleRecipient>
+): Pick<DomainCoverageRow, 'mx' | 'mxTarget' | 'mxRefused'> {
+  let target: string | null = null
+  let toConfirm = false
+  const refused: string[] = []
+  for (const a of addresses) {
+    const exact = index.get(a.toLowerCase())
+    if (exact && !exact.suspended) {
+      target ??= exact.target
+      continue
+    }
+    const viaMig = index.get(`${localOf(a)}@${MIG_DOMAIN}`)
+    if (!exact && viaMig && !viaMig.suspended) {
+      target ??= viaMig.target
+      toConfirm = true
+      continue
+    }
+    refused.push(a)
   }
-  return googleGroupEmail(address)
+  return { mx: refused.length > 0 ? 'refusee' : toConfirm ? 'a-confirmer' : 'ok', mxTarget: target, mxRefused: refused }
+}
+
+async function listGoogle<T>(scope: string, url: string, key: 'users' | 'groups'): Promise<T[]> {
+  const admin = process.env['GOOGLE_ADMIN_EMAIL']
+  if (!admin) throw new Error('GOOGLE_ADMIN_EMAIL manquant')
+  const token = await getGoogleAccessTokenForUser(admin, scope)
+  const out: T[] = []
+  let pageToken: string | undefined
+  do {
+    const u = new URL(url)
+    if (pageToken) u.searchParams.set('pageToken', pageToken)
+    const res = await fetchWithTimeout(u.toString(), { headers: { Authorization: `Bearer ${token}` } })
+    if (!res.ok) throw new Error(`Annuaire Google (${key}) : HTTP ${res.status} ${(await res.text()).slice(0, 200)}`)
+    const body = (await res.json()) as Partial<Record<'users' | 'groups', T[]>> & { nextPageToken?: string }
+    out.push(...(body[key] ?? []))
+    pageToken = body.nextPageToken
+  } while (pageToken)
+  return out
+}
+
+/** Tous les comptes et groupes Google du client, avec leurs alias. */
+async function loadGoogleDirectory(): Promise<GoogleDirectoryEntry[]> {
+  const base = 'https://admin.googleapis.com/admin/directory/v1'
+  const [users, groups] = await Promise.all([
+    listGoogle<{ primaryEmail: string; aliases?: string[]; nonEditableAliases?: string[]; suspended?: boolean }>(
+      SCOPE_DIRECTORY_USER,
+      `${base}/users?customer=my_customer&maxResults=500&fields=nextPageToken,users(primaryEmail,aliases,nonEditableAliases,suspended)`,
+      'users'
+    ),
+    listGoogle<GoogleDirectoryEntry>(
+      SCOPE_DIRECTORY_GROUP,
+      `${base}/groups?customer=my_customer&maxResults=200&fields=nextPageToken,groups(email,aliases,nonEditableAliases)`,
+      'groups'
+    ),
+  ])
+  return [...users.map((u) => ({ ...u, email: u.primaryEmail })), ...groups]
 }
 
 /** Contrôle complet, un résultat par objet ONELA qui porte au moins une adresse @onela.com. */
@@ -183,9 +255,11 @@ export async function computeCoverage(): Promise<DomainCoverage> {
     },
   ]
 
-  const index = buildOuihelpIndex(await loadOuihelpObjects(warnings))
+  const [ouihelpObjects, googleEntries] = await Promise.all([loadOuihelpObjects(warnings), loadGoogleDirectory()])
+  const index = buildOuihelpIndex(ouihelpObjects)
+  const googleIndex = buildGoogleIndex(googleEntries)
 
-  const pending: Array<Omit<DomainCoverageRow, 'status' | 'target' | 'detail'>> = []
+  const pending: Array<Omit<DomainCoverageRow, 'status' | 'target' | 'detail' | 'mx' | 'mxTarget' | 'mxRefused'>> = []
   const seen = new Set<string>()
   for (const s of sources) {
     let objects: DirectoryObject[]
@@ -213,25 +287,41 @@ export async function computeCoverage(): Promise<DomainCoverage> {
     }
   }
 
-  const rows: DomainCoverageRow[] = await mapLimit(pending, 8, async (p): Promise<DomainCoverageRow> => {
+  const rows: DomainCoverageRow[] = pending.map((p): DomainCoverageRow => {
+    const mx = evaluateMx(p.addresses, googleIndex)
     const entra = matchOuihelp(p.addresses, index)
-    if (entra) return { ...p, status: 'entra', target: entra, detail: null }
-    try {
-      for (const a of p.addresses) {
-        const g = await lookupGoogle(a)
-        if (g) return { ...p, status: 'google', target: g, detail: a === p.addresses[0] ? null : `via ${a}` }
-      }
-      return { ...p, status: 'manquante', target: null, detail: null }
-    } catch (err) {
-      return { ...p, status: 'erreur', target: null, detail: err instanceof Error ? err.message.slice(0, 200) : String(err) }
-    }
+    if (entra) return { ...p, ...mx, status: 'entra', target: entra, detail: null }
+    if (mx.mxTarget) return { ...p, ...mx, status: 'google', target: mx.mxTarget, detail: null }
+    return { ...p, ...mx, status: 'manquante', target: null, detail: null }
   })
 
-  // Manquants d'abord (ce qu'il faut traiter), puis erreurs, puis le reste
-  const rank: Record<DomainCoverageRow['status'], number> = { manquante: 0, erreur: 1, google: 2, entra: 2 }
-  rows.sort((a, b) => rank[a.status] - rank[b.status] || a.addresses[0]!.localeCompare(b.addresses[0]!))
+  const mxOk = rows.filter((r) => r.mx === 'ok').length
+  if (rows.length > 0 && mxOk === 0) {
+    warnings.push(
+      'Aucune adresse @onela.com n’existe telle quelle chez Google : onela.com ne semble pas encore déclaré dans la console Google (domaine alias ou secondaire). Ne pas basculer le MX.'
+    )
+  } else if (rows.some((r) => r.mx === 'a-confirmer')) {
+    warnings.push(
+      'Certaines adresses n’existent chez Google qu’en @mig.onela.com : elles ne seront acceptées que si onela.com est domaine alias de mig.onela.com (console Google → Domaines).'
+    )
+  }
 
-  const totals = { total: rows.length, entra: 0, google: 0, manquante: 0, erreur: 0, addresses: 0 }
+  // Ce que Gmail refusera d'abord, puis les manquants Entra, puis le reste
+  const rank = (r: DomainCoverageRow) =>
+    (r.mx === 'refusee' ? 0 : r.mx === 'a-confirmer' ? 2 : 4) + (r.status === 'manquante' || r.status === 'erreur' ? 0 : 1)
+  rows.sort((a, b) => rank(a) - rank(b) || a.addresses[0]!.localeCompare(b.addresses[0]!))
+
+  const totals = {
+    total: rows.length,
+    entra: 0,
+    google: 0,
+    manquante: 0,
+    erreur: 0,
+    addresses: 0,
+    mxOk,
+    mxToConfirm: rows.filter((r) => r.mx === 'a-confirmer').length,
+    mxRefused: rows.filter((r) => r.mx === 'refusee').length,
+  }
   for (const r of rows) {
     totals[r.status]++
     totals.addresses += r.addresses.length

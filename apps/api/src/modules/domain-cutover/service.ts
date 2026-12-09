@@ -26,6 +26,7 @@ import {
   isOnDomain,
   normalizeRecipient,
   domainAddressesOf,
+  domainSipAddressesOf,
   planRecipient,
   planUser,
   type CutoverContext,
@@ -115,7 +116,9 @@ async function loadApps(): Promise<App[]> {
 }
 
 const recipientConcerned = (r: ExoRecipient) =>
-  isOnDomain(r.primarySmtpAddress, CUTOVER_DOMAIN) || domainAddressesOf(r, CUTOVER_DOMAIN).length > 0
+  isOnDomain(r.primarySmtpAddress, CUTOVER_DOMAIN) ||
+  domainAddressesOf(r, CUTOVER_DOMAIN).length > 0 ||
+  domainSipAddressesOf(r, CUTOVER_DOMAIN).length > 0
 
 // ── Inventaire / vérification ────────────────────────────────────────────────
 
@@ -144,8 +147,10 @@ export async function getInventory(): Promise<DomainCutoverInventory> {
   }
 
   const recipients = new Map<string, { count: number; dirSynced: number }>()
+  let sipAddresses = 0
   try {
     for (const r of (await loadRecipients()).filter(recipientConcerned)) {
+      sipAddresses += domainSipAddressesOf(r, CUTOVER_DOMAIN).length
       const cur = recipients.get(r.type) ?? { count: 0, dirSynced: 0 }
       cur.count++
       if (r.isDirSynced) cur.dirSynced++
@@ -193,6 +198,7 @@ export async function getInventory(): Promise<DomainCutoverInventory> {
     recipients: [...recipients].map(([type, v]) => ({ type, ...v })).sort((a, b) => b.count - a.count),
     upnUsers: { total: users.length, dirSynced: users.filter((u) => u.onPremisesSyncEnabled).length },
     deletedUsers,
+    sipAddresses,
     applications,
     warnings,
     blockers,

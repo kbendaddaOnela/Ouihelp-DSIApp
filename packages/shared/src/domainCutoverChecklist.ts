@@ -81,9 +81,10 @@ export const DOMAIN_CUTOVER_CHECKLIST: ChecklistPhase[] = [
       },
       {
         id: 'prep-coverage',
-        title: 'Contrôle de couverture : 0 objet manquant',
+        title: 'Contrôle de couverture : 0 objet manquant, Gmail accepte toutes les adresses',
         where: ['DSI App'],
-        detail: 'Module Bascule onela.com → Lancer le contrôle. Chaque objet ONELA doit exister dans Entra Ouihelp (@mig.onela.com) ou chez Google.',
+        detail:
+          'Module Bascule onela.com → Lancer le contrôle. Chaque objet ONELA doit exister dans Entra Ouihelp (@mig.onela.com) ou chez Google, et chacune de ses adresses @onela.com doit exister telle quelle dans l’annuaire Google (sinon Gmail la rejettera après la bascule du MX).',
         auto: 'coverage-zero',
         critical: true,
       },
@@ -383,10 +384,16 @@ export function evaluateChecklistAuto(
 ): { ok: boolean; label: string } | null {
   if (check === 'coverage-zero') {
     if (!cov) return null
-    const left = cov.totals.manquante + cov.totals.erreur
-    // Un avertissement (annuaire Ouihelp ou Google mal lu) empêche de conclure à 0 manquant
-    if (left === 0 && cov.warnings.length > 0) return { ok: false, label: 'Contrôle : 0 manquant, mais avec des avertissements' }
-    return { ok: left === 0, label: left === 0 ? 'Contrôle : 0 manquant' : `Contrôle : ${left} manquant(s) ou en erreur` }
+    const t = cov.totals
+    const left = t.manquante + t.erreur
+    // Ce que Gmail refusera une fois le MX basculé, et ce qui dépend d'un réglage non vérifiable
+    const gmail = (t.mxRefused ?? 0) + (t.mxToConfirm ?? 0)
+    if (left > 0) return { ok: false, label: `Contrôle : ${left} manquant(s) ou en erreur` }
+    if ((t.mxRefused ?? 0) > 0) return { ok: false, label: `Contrôle : ${t.mxRefused} objet(s) que Gmail refusera` }
+    if (gmail > 0) return { ok: false, label: `Contrôle : ${t.mxToConfirm} objet(s) à confirmer chez Google` }
+    // Un avertissement (annuaire Ouihelp ou Google mal lu) empêche de conclure
+    if (cov.warnings.length > 0) return { ok: false, label: 'Contrôle : 0 manquant, mais avec des avertissements' }
+    return { ok: true, label: 'Contrôle : 0 manquant, Gmail accepte toutes les adresses' }
   }
   if (!inv) return null
   switch (check) {

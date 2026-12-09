@@ -66,6 +66,7 @@ export function InventoryPanel({
               bad={!data.referencesRead || referencesTotal > 0}
             />
             <Fact label="Corbeille Entra" value={data.deletedUsers} />
+            <Fact label="Adresses SIP (Teams / Skype)" value={data.sipAddresses} />
             <Fact label="Sous-domaines" value={data.subdomains.length} bad={data.subdomains.length > 0} />
           </div>
 

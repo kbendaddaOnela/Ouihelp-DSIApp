@@ -20,11 +20,35 @@ export interface DomainCoverageRow {
   /** Objet Ouihelp ou Google correspondant */
   target: string | null
   detail: string | null
+  /**
+   * Acceptation par Gmail une fois le MX sur Google, adresse par adresse, d'après l'annuaire
+   * Google (comptes, groupes, alias) :
+   * ok : toutes ses adresses @onela.com existent telles quelles chez Google ;
+   * a-confirmer : certaines n'existent qu'en @mig.onela.com, acceptées seulement si onela.com est
+   *   déclaré chez Google comme domaine alias de mig.onela.com ;
+   * refusee : au moins une adresse inconnue de Google (ou portée par un compte suspendu).
+   */
+  mx: 'ok' | 'a-confirmer' | 'refusee'
+  /** Compte ou groupe Google qui recevra */
+  mxTarget: string | null
+  /** Adresses que Gmail rejettera */
+  mxRefused: string[]
 }
 
 export interface DomainCoverage {
   generatedAt: string
-  totals: { total: number; entra: number; google: number; manquante: number; erreur: number; addresses: number }
+  totals: {
+    total: number
+    entra: number
+    google: number
+    manquante: number
+    erreur: number
+    addresses: number
+    /** Objets par acceptation Gmail (champ mx des lignes) */
+    mxOk: number
+    mxToConfirm: number
+    mxRefused: number
+  }
   warnings: string[]
   rows: DomainCoverageRow[]
 }
@@ -50,6 +74,8 @@ export interface DomainCutoverInventory {
   upnUsers: { total: number; dirSynced: number }
   /** Comptes supprimés (corbeille Entra) encore sur le domaine : bloquent aussi le retrait */
   deletedUsers: number
+  /** Adresses SIP (Skype / Teams) sur le domaine dans Exchange : bloquent aussi le retrait */
+  sipAddresses: number
   /** Applications dont un URI d'identifiant utilise le domaine (à traiter à la main) */
   applications: Array<{ displayName: string; appId: string; identifierUris: string[] }>
   warnings: string[]
