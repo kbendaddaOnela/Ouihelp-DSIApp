@@ -205,7 +205,7 @@ export const migrationApi = {
   // Retire les contacts ONELA (libellé « ONELA ») du compte Google du user. Irréversible.
   removeOnelaContacts: (migrationId: string) =>
     apiClient
-      .delete<{ message: string; deleted: number; errors: number; groupDeleted: boolean; hadGroup: boolean }>(`/onela-contacts/push/${migrationId}`)
+      .delete<{ message: string; deleted: number; errors: number; matched: number; groupDeleted: boolean; hadGroup: boolean }>(`/onela-contacts/push/${migrationId}`)
       .then((r) => r.data),
 }
 

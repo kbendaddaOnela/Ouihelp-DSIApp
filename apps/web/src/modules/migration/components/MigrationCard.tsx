@@ -594,7 +594,7 @@ function MigrationCardInner({ m, defaultExpanded = false }: { m: MigrationRecord
       </div>
       {onelaContactsMsg && (
         <p className={cn('rounded px-2 py-1 text-xs',
-          /arrière-plan|retiré|Aucun libellé/.test(onelaContactsMsg) ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-700'
+          /arrière-plan|retiré|rien à retirer/.test(onelaContactsMsg) ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-700'
         )}>{onelaContactsMsg}</p>
       )}
     </div>

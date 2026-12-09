@@ -13,6 +13,12 @@ export const onelaContactsRouter = new Hono<{ Variables: RbacVariables }>()
 
 onelaContactsRouter.use('*', authMiddleware, loadUserRole)
 
+/** Ensemble (minuscules) des emails de l'annuaire ONELA — sert à cibler la suppression. */
+async function loadDirectoryEmails(db: ReturnType<typeof getDb>): Promise<Set<string>> {
+  const rows = await db.select({ email: onelaContacts.email }).from(onelaContacts)
+  return new Set(rows.map((r) => r.email.toLowerCase()))
+}
+
 // ── Import du CSV ONELA → table onela_contacts ───────────────────────────────
 onelaContactsRouter.post('/import', requirePermission('migration:write'), async (c) => {
   const db = getDb()
@@ -98,12 +104,13 @@ onelaContactsRouter.delete('/push/:migrationId', requirePermission('migration:wr
 
   // Synchrone (un seul compte) pour renvoyer le bilan exact à l'UI.
   try {
-    const result = await removeContactsFromUser(gohUpn)
-    const msg = !result.hadGroup
-      ? `Aucun libellé « ONELA » chez ${gohUpn} — rien à retirer.`
+    const directoryEmails = await loadDirectoryEmails(db)
+    const result = await removeContactsFromUser(gohUpn, directoryEmails)
+    const msg = result.matched === 0 && !result.groupDeleted
+      ? `Aucun contact ONELA trouvé chez ${gohUpn} — rien à retirer.`
       : `${result.deleted} contact(s) ONELA retiré(s) chez ${gohUpn}` +
         (result.errors ? `, ${result.errors} en erreur` : '') +
-        (result.groupDeleted ? ' · libellé « ONELA » supprimé.' : ' · libellé non supprimé.')
+        (result.groupDeleted ? ' · libellé « ONELA » supprimé.' : '')
     return c.json({ message: msg, ...result })
   } catch (err) {
     const m = err instanceof Error ? err.message : String(err)
@@ -126,6 +133,8 @@ onelaContactsRouter.post('/remove-all', requirePermission('migration:write'), as
     return c.json({ error: 'Aucun compte Google associé à retirer' }, 400)
   }
 
+  const directoryEmails = await loadDirectoryEmails(db)
+
   // Background séquentiel : éviter de saturer People API sur des centaines de comptes.
   ;(async () => {
     let totalDeleted = 0
@@ -133,8 +142,8 @@ onelaContactsRouter.post('/remove-all', requirePermission('migration:write'), as
     let accountsErrored = 0
     for (const upn of upns) {
       try {
-        const r = await removeContactsFromUser(upn)
-        if (r.hadGroup) accountsTouched++
+        const r = await removeContactsFromUser(upn, directoryEmails)
+        if (r.matched > 0 || r.groupDeleted) accountsTouched++
         totalDeleted += r.deleted
       } catch (err) {
         accountsErrored++

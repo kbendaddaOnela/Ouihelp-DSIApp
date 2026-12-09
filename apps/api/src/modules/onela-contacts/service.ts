@@ -255,42 +255,110 @@ async function findOnelaGroup(token: string): Promise<string | null> {
 }
 
 /**
- * Retire du compte Google du user tous les contacts poussés sous le libellé "ONELA".
- * - Récupère les membres du groupe "ONELA" (uniquement les contacts qu'on a créés)
- * - Les supprime par lots de 500 (people:batchDeleteContacts)
- * - Supprime enfin le groupe "ONELA" devenu vide (libellé nettoyé)
- * Idempotent : si aucun groupe "ONELA", c'est un no-op (deleted = 0).
- * ⚠️ Irréversible côté Google (pas de corbeille pour les contacts supprimés par API).
+ * Liste les connexions (contacts) du user avec leur resourceName + emails.
+ * Pagine sur people/me/connections. Inclut `metadata` pour filtrer les
+ * contacts (type CONTACT) et exclure les profils de l'annuaire du domaine.
+ */
+async function listConnections(
+  userEmail: string
+): Promise<Array<{ resourceName: string; emails: string[] }>> {
+  const out: Array<{ resourceName: string; emails: string[] }> = []
+  let pageToken: string | undefined
+  do {
+    const token = await getGoogleAccessTokenForUser(userEmail, CONTACTS_SCOPE)
+    const url = new URL('https://people.googleapis.com/v1/people/me/connections')
+    url.searchParams.set('personFields', 'emailAddresses,metadata')
+    url.searchParams.set('pageSize', '1000')
+    if (pageToken) url.searchParams.set('pageToken', pageToken)
+
+    const res = await peopleFetchWithRetry(url.toString(), { headers: { Authorization: `Bearer ${token}` } }, 'listConnections')
+    if (!res.ok) {
+      console.warn(`[onela-contacts] listConnections ${res.status} pour ${userEmail}`)
+      break
+    }
+    const data = (await res.json()) as {
+      connections?: Array<{
+        resourceName?: string
+        emailAddresses?: Array<{ value?: string }>
+        metadata?: { sources?: Array<{ type?: string }> }
+      }>
+      nextPageToken?: string
+    }
+    for (const p of data.connections ?? []) {
+      if (!p.resourceName) continue
+      // Ne garder que les vrais contacts (source CONTACT), pas les profils de domaine.
+      const isContact = (p.metadata?.sources ?? []).some((s) => s.type === 'CONTACT')
+      if (!isContact) continue
+      const emails = (p.emailAddresses ?? []).map((e) => (e.value ?? '').toLowerCase()).filter(Boolean)
+      out.push({ resourceName: p.resourceName, emails })
+    }
+    pageToken = data.nextPageToken
+  } while (pageToken)
+  return out
+}
+
+/**
+ * Retire du compte Google du user les contacts de l'annuaire ONELA.
+ *
+ * Deux sources de ciblage, réunies (dédoublonnées par resourceName) :
+ *  1. les membres du groupe « ONELA » (s'il existe encore) ;
+ *  2. tout contact dont un email figure dans l'annuaire ONELA (`directoryEmails`).
+ *
+ * Le point 2 est essentiel : il permet de rattraper les contacts déjà
+ * « orphelins » (libellé supprimé lors d'un passage précédent mais contacts
+ * restés), et ne dépend pas de l'énumération des membres du groupe.
+ *
+ * Puis suppression par lots de 500 (people:batchDeleteContacts), et
+ * suppression du groupe « ONELA » s'il reste.
+ *
+ * Idempotent : aucun contact correspondant + pas de groupe ⇒ no-op.
+ * ⚠️ Irréversible côté Google (pas de corbeille pour les suppressions par API).
  */
 export async function removeContactsFromUser(
-  userEmail: string
-): Promise<{ deleted: number; errors: number; groupDeleted: boolean; hadGroup: boolean }> {
+  userEmail: string,
+  directoryEmails: Set<string>
+): Promise<{ deleted: number; errors: number; matched: number; groupDeleted: boolean; hadGroup: boolean }> {
   const token = await getGoogleAccessTokenForUser(userEmail, CONTACTS_SCOPE)
   const groupResourceName = await findOnelaGroup(token)
-  if (!groupResourceName) {
-    return { deleted: 0, errors: 0, groupDeleted: false, hadGroup: false }
+
+  // Collecte des resourceNames à supprimer (dédoublonnés).
+  const toDelete = new Set<string>()
+
+  // (1) Membres du groupe ONELA, si présent.
+  if (groupResourceName) {
+    const groupRes = await peopleFetchWithRetry(
+      `https://people.googleapis.com/v1/${groupResourceName}?maxMembers=25000`,
+      { headers: { Authorization: `Bearer ${token}` } },
+      'getGroupMembers'
+    )
+    if (groupRes.ok) {
+      const g = (await groupRes.json()) as { memberResourceNames?: string[] }
+      for (const rn of g.memberResourceNames ?? []) toDelete.add(rn)
+    } else {
+      console.warn(`[onela-contacts] getGroupMembers ${groupRes.status} pour ${userEmail}`)
+    }
   }
 
-  // Récupérer les resourceNames des membres du groupe ONELA
-  const memberResourceNames: string[] = []
-  const groupRes = await peopleFetchWithRetry(
-    `https://people.googleapis.com/v1/${groupResourceName}?maxMembers=50000`,
-    { headers: { Authorization: `Bearer ${token}` } },
-    'getGroupMembers'
-  )
-  if (groupRes.ok) {
-    const g = (await groupRes.json()) as { memberResourceNames?: string[] }
-    for (const rn of g.memberResourceNames ?? []) memberResourceNames.push(rn)
-  } else {
-    console.warn(`[onela-contacts] getGroupMembers ${groupRes.status} pour ${userEmail}`)
+  // (2) Contacts dont un email figure dans l'annuaire ONELA.
+  if (directoryEmails.size > 0) {
+    const self = userEmail.toLowerCase()
+    const connections = await listConnections(userEmail)
+    for (const conn of connections) {
+      if (conn.emails.some((e) => e !== self && directoryEmails.has(e))) {
+        toDelete.add(conn.resourceName)
+      }
+    }
   }
+
+  const resourceNames = [...toDelete]
+  const matched = resourceNames.length
 
   let deleted = 0
   let errors = 0
   const BATCH = 500
 
-  for (let i = 0; i < memberResourceNames.length; i += BATCH) {
-    const slice = memberResourceNames.slice(i, i + BATCH)
+  for (let i = 0; i < resourceNames.length; i += BATCH) {
+    const slice = resourceNames.slice(i, i + BATCH)
     const chunkToken = await getGoogleAccessTokenForUser(userEmail, CONTACTS_SCOPE)
     const res = await peopleFetchWithRetry(
       'https://people.googleapis.com/v1/people:batchDeleteContacts',
@@ -307,23 +375,25 @@ export async function removeContactsFromUser(
       errors += slice.length
       console.warn(`[onela-contacts] batchDelete ${res.status} pour ${userEmail}: ${(await res.text()).slice(0, 200)}`)
     }
-    if (i + BATCH < memberResourceNames.length) await new Promise((r) => setTimeout(r, 500))
+    if (i + BATCH < resourceNames.length) await new Promise((r) => setTimeout(r, 500))
   }
 
-  // Supprimer le groupe (libellé) devenu vide — deleteContacts=false par défaut,
+  // Supprimer le groupe (libellé) s'il reste — deleteContacts=false par défaut,
   // les contacts ont déjà été supprimés explicitement ci-dessus.
   let groupDeleted = false
-  const delToken = await getGoogleAccessTokenForUser(userEmail, CONTACTS_SCOPE)
-  const delRes = await peopleFetchWithRetry(
-    `https://people.googleapis.com/v1/${groupResourceName}`,
-    { method: 'DELETE', headers: { Authorization: `Bearer ${delToken}` } },
-    'deleteGroup'
-  )
-  if (delRes.ok) {
-    groupDeleted = true
-  } else {
-    console.warn(`[onela-contacts] deleteGroup ${delRes.status} pour ${userEmail}`)
+  if (groupResourceName) {
+    const delToken = await getGoogleAccessTokenForUser(userEmail, CONTACTS_SCOPE)
+    const delRes = await peopleFetchWithRetry(
+      `https://people.googleapis.com/v1/${groupResourceName}`,
+      { method: 'DELETE', headers: { Authorization: `Bearer ${delToken}` } },
+      'deleteGroup'
+    )
+    if (delRes.ok) {
+      groupDeleted = true
+    } else {
+      console.warn(`[onela-contacts] deleteGroup ${delRes.status} pour ${userEmail}`)
+    }
   }
 
-  return { deleted, errors, groupDeleted, hadGroup: true }
+  return { deleted, errors, matched, groupDeleted, hadGroup: !!groupResourceName }
 }
