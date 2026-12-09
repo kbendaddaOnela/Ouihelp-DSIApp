@@ -791,6 +791,23 @@ async function ensureSchemaPatches() {
       )`,
     },
     {
+      table: 'mailbox_delegation_actions',
+      ddl: `CREATE TABLE \`mailbox_delegation_actions\` (
+        \`id\` varchar(36) NOT NULL,
+        \`mailbox_email\` varchar(255) NOT NULL,
+        \`mailbox_display_name\` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+        \`action\` enum('add_delegate','remove_delegate') NOT NULL,
+        \`delegate_email\` varchar(255) NOT NULL,
+        \`status\` enum('success','error') NOT NULL,
+        \`error_details\` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+        \`initiated_by\` varchar(255) NOT NULL,
+        \`created_at\` timestamp NOT NULL DEFAULT (now()),
+        PRIMARY KEY (\`id\`),
+        KEY \`idx_mailbox_delegation_mailbox\` (\`mailbox_email\`),
+        KEY \`idx_mailbox_delegation_created\` (\`created_at\`)
+      )`,
+    },
+    {
       table: 'device_migrations',
       ddl: `CREATE TABLE \`device_migrations\` (
         \`id\` varchar(36) NOT NULL,
@@ -896,6 +913,59 @@ async function ensureSchemaPatches() {
         PRIMARY KEY (\`id\`),
         UNIQUE KEY \`uq_device_agents_machine\` (\`machine_guid\`),
         KEY \`idx_device_agents_device\` (\`device_migration_id\`)
+      )`,
+    },
+    {
+      table: 'domain_cutover_runs',
+      ddl: `CREATE TABLE \`domain_cutover_runs\` (
+        \`id\` varchar(36) NOT NULL,
+        \`kind\` enum('simulation','execution') NOT NULL,
+        \`status\` enum('running','done','error','interrupted') NOT NULL,
+        \`phase\` varchar(120) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+        \`total\` int NOT NULL DEFAULT 0,
+        \`processed\` int NOT NULL DEFAULT 0,
+        \`success\` int NOT NULL DEFAULT 0,
+        \`errors\` int NOT NULL DEFAULT 0,
+        \`skipped\` int NOT NULL DEFAULT 0,
+        \`manual\` int NOT NULL DEFAULT 0,
+        \`initiated_by\` varchar(255) NOT NULL,
+        \`error_details\` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+        \`started_at\` timestamp NOT NULL DEFAULT (now()),
+        \`heartbeat_at\` timestamp NOT NULL DEFAULT (now()),
+        \`finished_at\` timestamp NULL,
+        PRIMARY KEY (\`id\`),
+        KEY \`idx_domain_cutover_runs_started\` (\`started_at\`)
+      )`,
+    },
+    {
+      table: 'domain_cutover_actions',
+      ddl: `CREATE TABLE \`domain_cutover_actions\` (
+        \`id\` varchar(36) NOT NULL,
+        \`run_id\` varchar(36) NOT NULL,
+        \`object_kind\` enum('user','recipient','deleted_user','application','domain') NOT NULL,
+        \`object_type\` varchar(80),
+        \`object_id\` varchar(120),
+        \`object_name\` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+        \`action\` varchar(120) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+        \`before_value\` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+        \`after_value\` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+        \`status\` enum('planned','success','error','skipped','manual') NOT NULL,
+        \`detail\` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+        \`created_at\` timestamp NOT NULL DEFAULT (now()),
+        PRIMARY KEY (\`id\`),
+        KEY \`domain_cutover_actions_run_idx\` (\`run_id\`)
+      )`,
+    },
+    {
+      table: 'domain_cutover_checklist',
+      ddl: `CREATE TABLE \`domain_cutover_checklist\` (
+        \`item_id\` varchar(64) NOT NULL,
+        \`done\` boolean NOT NULL DEFAULT false,
+        \`done_by\` varchar(255),
+        \`done_at\` timestamp NULL,
+        \`note\` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+        \`updated_at\` timestamp NOT NULL DEFAULT (now()),
+        PRIMARY KEY (\`item_id\`)
       )`,
     },
   ]

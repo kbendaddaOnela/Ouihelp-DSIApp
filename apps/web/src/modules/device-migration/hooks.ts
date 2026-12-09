@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import type {
   MigrationMode,
   UpdateAppRuleRequest,
@@ -101,6 +101,7 @@ export function useScheduleMigration() {
       promptUser: boolean
       profileTargets?: Record<string, string | null>
       mainProfileSid?: string | null
+      extraProfileSids?: string[]
     }) => deviceMigrationApi.scheduleMigration(id, req),
     onSettled: () => qc.invalidateQueries({ queryKey: ['device-migrations'] }),
   })
@@ -139,16 +140,29 @@ export function useResumeMigration() {
   })
 }
 
+/** Licence Intune attribuée à un compte Ouihelp : l'aperçu des profils est recalculé. */
+export function useAssignIntuneLicense() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: deviceMigrationApi.assignIntuneLicense,
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['device-migration-profiles'] }),
+  })
+}
+
 /** Aperçu des profils transférés ; recalculé quand la saisie DSI change. */
 export function useProfilePreview(
   id: string,
   targets: Record<string, string | null>,
   mainProfileSid: string | null,
+  extraProfileSids: string[],
   enabled: boolean
 ) {
   return useQuery({
-    queryKey: ['device-migration-profiles', id, targets, mainProfileSid],
-    queryFn: () => deviceMigrationApi.previewProfiles(id, targets, mainProfileSid),
+    queryKey: ['device-migration-profiles', id, targets, mainProfileSid, extraProfileSids],
+    queryFn: () =>
+      deviceMigrationApi.previewProfiles(id, targets, mainProfileSid, extraProfileSids),
+    // Cocher / décocher un profil relance l'aperçu : on garde le tableau affiché entre-temps
+    placeholderData: keepPreviousData,
     enabled,
     staleTime: 60_000,
   })

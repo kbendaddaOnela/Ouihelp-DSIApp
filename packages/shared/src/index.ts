@@ -119,6 +119,20 @@ export type {
 } from './types/offboarding'
 
 export type {
+  MailboxDelegationActionType,
+  MailboxDelegationGoogleUser,
+  MailboxDelegationSearchResponse,
+  MailboxDelegate,
+  MailboxDelegationDetail,
+  AddMailboxDelegateRequest,
+  AddMailboxDelegateResponse,
+  DelegatedMailbox,
+  MailboxDelegationsResponse,
+  MailboxDelegationActionRecord,
+  MailboxDelegationHistoryResponse,
+} from './types/mailboxDelegation'
+
+export type {
   DeviceJoinType,
   DeviceMigrationState,
   DeviceEntraObject,
@@ -148,3 +162,39 @@ export type {
   DeviceAppCatalogResponse,
   UpdateAppRuleRequest,
 } from './types/deviceMigration'
+
+export type {
+  DomainCoverageRow,
+  DomainCoverage,
+  DomainCutoverInventory,
+  DomainCutoverRunKind,
+  DomainCutoverRunStatus,
+  DomainCutoverActionStatus,
+  DomainCutoverObjectKind,
+  DomainCutoverRunRecord,
+  DomainCutoverActionRecord,
+  DomainCutoverRunsResponse,
+  DomainCutoverRunDetail,
+  StartDomainCutoverRunRequest,
+  RemoveDomainRequest,
+  RemoveDomainResponse,
+} from './types/domainCutover'
+
+export type {
+  ChecklistItemState,
+  ChecklistStateResponse,
+  UpdateChecklistItemRequest,
+} from './types/domainCutover'
+
+export {
+  DOMAIN_CUTOVER_CHECKLIST,
+  DOMAIN_CUTOVER_CHECKLIST_IDS,
+  CHECKLIST_AUTO_BY,
+  CHECKLIST_AUTO_TICKS,
+  evaluateChecklistAuto,
+  planChecklistAutoUpdates,
+  type ChecklistAutoCheck,
+  type ChecklistWhere,
+  type ChecklistItem,
+  type ChecklistPhase,
+} from './domainCutoverChecklist'

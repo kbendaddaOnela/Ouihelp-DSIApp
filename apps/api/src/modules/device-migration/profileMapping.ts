@@ -1,16 +1,25 @@
 import { eq, or } from 'drizzle-orm'
 import type { DeviceAgentProfile, MigrationProfileMapping } from '@dsi-app/shared'
 import { db } from '../../db/index'
-import { getMsToken, ouihelpCreds } from '../../lib/msAuth'
+import { getMsToken, ouihelpCreds } from '../../integrations/microsoft/auth'
 import { migrations } from '../migration/schema'
+import { onelaUpnCandidates } from './onelaUpn'
 
 /**
  * Bascule en place : quel profil Windows est conservé, et quel compte Ouihelp en hérite.
  *
- * Décision DSI (16/10/2026) : **un seul profil est transféré, celui du dernier utilisateur
- * connecté** ; tous les autres profils ONELA du poste sont supprimés par l'agent (clé
- * ProfileList et dossier de C:\Users). Un poste d'agence accumule des profils d'anciens
+ * Décision DSI (16/10/2026) : **par défaut un seul profil est transféré, celui du dernier
+ * utilisateur connecté** ; tous les autres profils ONELA du poste sont supprimés par l'agent
+ * (clé ProfileList et dossier de C:\Users). Un poste d'agence accumule des profils d'anciens
  * salariés et d'intervenants, dont les comptes ONELA disparaissent de toute façon le 31/12.
+ *
+ * 10/11/2026 : la DSI peut conserver d'autres profils (remplaçant d'un salarié absent : le
+ * titulaire retrouve son profil à son retour). Chacun est transféré à son propre compte
+ * Ouihelp ; le profil principal donne l'utilisateur principal Intune.
+ *
+ * 03/12/2026 : plus de choix automatique, la DSI coche elle-même les profils conservés. Le
+ * dernier connecté n'est plus que signalé (`suggested`) : le retenir d'office laissait un
+ * profil local sans UPN en profil principal, en erreur, à côté du bon profil choisi.
  *
  * Le transfert (Win32_UserProfile.ChangeOwner, côté agent) demande le SID du compte Ouihelp.
  * Pour un compte Entra, c'est l'attribut `securityIdentifier` (S-1-12-1-…), lisible par Graph
@@ -20,6 +29,7 @@ import { migrations } from '../migration/schema'
  * Correspondance ONELA → Ouihelp du profil conservé, dans l'ordre :
  *  1. table `migrations` (création des comptes Ouihelp) : onela_upn / onela_email → goh_upn ;
  *  2. compte Ouihelp dont une adresse (mail ou proxyAddresses) est l'UPN ONELA ;
+ *  (1 et 2 essaient aussi l'adresse @onela.com d'un compte renommé en @onelaservices.onmicrosoft.com)
  *  3. saisie de la DSI à la programmation (prioritaire si fournie).
  */
 
@@ -136,16 +146,23 @@ export function pickMainProfile(
 }
 
 /**
- * Devenir de chaque profil ONELA du poste : un seul est conservé et transféré (le dernier
- * connecté, ou celui imposé par `mainSid`), les autres sont supprimés. `targets` (saisie DSI) :
- * SID → compte Ouihelp du profil conservé.
+ * Devenir de chaque profil ONELA du poste : ceux que la DSI a choisis (`mainSid`, le profil
+ * principal, et `extraSids`) sont conservés et transférés, les autres sont supprimés. Sans
+ * `mainSid`, le premier de `extraSids` est le principal. Aucun choix = aucun profil conservé.
+ * `targets` (saisie DSI) : SID → compte Ouihelp d'un profil conservé.
  */
 export async function resolveProfileMap(
   profiles: DeviceAgentProfile[],
   targets: Record<string, string | null> = {},
-  mainSid?: string | null
+  mainSid?: string | null,
+  extraSids: string[] = []
 ): Promise<MigrationProfileMapping[]> {
-  const main = pickMainProfile(profiles, mainSid)
+  const present = new Set(onelaProfiles(profiles).map((p) => p.sid))
+  const chosen = [mainSid, ...extraSids].filter((x): x is string => !!x && present.has(x))
+  const primarySid = chosen[0] ?? null
+  const kept = new Set(chosen)
+  // Simple indication pour la DSI : le dernier utilisateur connecté (hors comptes techniques)
+  const suggestedSid = pickMainProfile(profiles)?.sid ?? null
   const c = ouihelpCreds()
   const token = await getMsToken(c.tid, c.cid, c.sec)
   const out: MigrationProfileMapping[] = []
@@ -156,7 +173,9 @@ export async function resolveProfileMap(
       oldUpn: p.upn ?? null,
       localDataMb: p.localDataMb,
       lastLogonAt: p.lastLogonTime ?? p.lastUseTime,
-      action: p.sid === main?.sid ? 'migrate' : 'delete',
+      action: kept.has(p.sid) ? 'migrate' : 'delete',
+      primary: p.sid === primarySid,
+      suggested: p.sid === suggestedSid,
       newUpn: null,
       newSid: null,
       newSam: null,
@@ -178,13 +197,19 @@ export async function resolveProfileMap(
         source = 'manual'
         if (!user) throw new Error(`Compte Ouihelp ${wanted} introuvable`)
       } else if (p.upn) {
-        const fromMig = await upnFromAccountMigrations(p.upn)
-        if (fromMig) {
+        // Après le retrait d'onela.com, un compte ONELA est en @onelaservices.onmicrosoft.com :
+        // on cherche aussi sous son ancienne adresse @onela.com (voir onelaUpn.ts)
+        const candidates = onelaUpnCandidates(p.upn)
+        for (const upn of candidates) {
+          const fromMig = await upnFromAccountMigrations(upn)
+          if (!fromMig) continue
           user = await ouihelpUserByUpn(token, fromMig)
           source = 'migration'
+          if (user) break
         }
-        if (!user) {
-          user = await ouihelpUserByAddress(token, p.upn)
+        for (const upn of candidates) {
+          if (user) break
+          user = await ouihelpUserByAddress(token, upn)
           source = 'mail'
         }
         if (!user) throw new Error('Aucun compte Ouihelp correspondant : saisir le compte')
@@ -203,10 +228,14 @@ export async function resolveProfileMap(
       // Sans licence Intune, le poste s'inscrit (jeton en bloc du PPKG) mais l'utilisateur ne
       // reçoit ni ses stratégies ni ses applications, et ne peut pas en être l'utilisateur principal
       const licensed = await hasIntuneLicense(token, user.id)
-      if (licensed === false)
-        throw new Error(
-          `${user.userPrincipalName} n'a pas de licence Intune (EMS E3 / Microsoft 365) : l'attribuer avant la bascule`
-        )
+      if (licensed === false) {
+        out.push({
+          ...base,
+          error: `${user.userPrincipalName} n'a pas de licence Intune (EMS E3 / Microsoft 365) : l'attribuer avant la bascule`,
+          missingLicenseUpn: user.userPrincipalName.toLowerCase(),
+        })
+        continue
+      }
       if (!user.securityIdentifier?.startsWith('S-1-12-1-'))
         throw new Error(`SID du compte Ouihelp ${user.userPrincipalName} illisible`)
       out.push({
@@ -220,12 +249,29 @@ export async function resolveProfileMap(
       out.push({ ...base, error: err instanceof Error ? err.message : String(err) })
     }
   }
-  // Le profil conservé en premier, les profils supprimés ensuite, du plus récent au plus ancien
+  // Deux profils vers le même compte Ouihelp : le second écraserait le premier (même SID)
+  const seen = new Map<string, string>()
+  for (const m of out) {
+    if (m.action !== 'migrate' || !m.newSid || m.error) continue
+    const other = seen.get(m.newSid)
+    if (other) m.error = `${m.newUpn} reprend déjà le profil ${other} : choisir un autre compte`
+    else seen.set(m.newSid, m.oldUpn ?? m.oldAccount ?? m.oldSid)
+  }
+  // Le profil principal, puis les autres profils conservés, puis les profils supprimés, chaque
+  // groupe du plus récent au plus ancien
+  const rank = (m: MigrationProfileMapping) => (m.primary ? 0 : m.action === 'migrate' ? 1 : 2)
   return out.sort(
     (a, b) =>
-      (a.action === 'migrate' ? 0 : 1) - (b.action === 'migrate' ? 0 : 1) ||
+      rank(a) - rank(b) ||
       new Date(b.lastLogonAt ?? 0).getTime() - new Date(a.lastLogonAt ?? 0).getTime()
   )
+}
+
+/** Profil principal d'une bascule : marqué, ou le 1er conservé (bascules plus anciennes). */
+export function primaryProfile(
+  map: MigrationProfileMapping[]
+): MigrationProfileMapping | undefined {
+  return map.find((m) => m.primary) ?? map.find((m) => m.action === 'migrate')
 }
 
 export function parseProfileMap(raw: string | null): MigrationProfileMapping[] {

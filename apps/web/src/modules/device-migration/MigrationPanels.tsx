@@ -26,6 +26,7 @@ import { CopyButton } from '@/modules/migration/components/CopyButton'
 import { deviceMigrationApi } from './api'
 import {
   useAbandonMigration,
+  useAssignIntuneLicense,
   useClearMigration,
   useResumeMigration,
   useAppCatalog,
@@ -37,11 +38,7 @@ import {
   useUpdateTargetName,
   useUploadMigrationPackage,
 } from './hooks'
-
-function fmtDateTime(d: string | null) {
-  if (!d) return '—'
-  return new Date(d).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })
-}
+import { fmtDateTime } from '@/lib/format'
 
 export const MIGRATION_CFG: Record<MigrationStatus, { label: string; cls: string }> = {
   scheduled: { label: 'Bascule programmée', cls: 'bg-indigo-50 text-indigo-700' },
@@ -179,7 +176,13 @@ function blockers(d: DeviceMigrationRecord, mode: MigrationMode): string[] {
   if (mode === 'reset' && d.joinType !== 'entra_joined')
     b.push('Réinstallation limitée aux PC Entra Joined')
   if (mode === 'inplace' && d.joinType !== 'entra_joined' && d.joinType !== 'hybrid')
-    b.push('Bascule en place limitée aux PC Entra Joined ou hybrides')
+    b.push(
+      // Bascule en échec après la sortie d'ONELA : le poste n'est plus joint à rien, c'est la
+      // reprise (profils puis jonction) qu'il faut, pas une nouvelle programmation.
+      d.migration?.status === 'failed' && d.migration.mode === 'inplace'
+        ? 'Poste déjà sorti d’ONELA : utiliser « Reprendre la bascule » (l’agent réinstalle le PPKG)'
+        : 'Bascule en place limitée aux PC Entra Joined ou hybrides'
+    )
   if (!d.serialNumber) b.push('N° de série inconnu')
   if (!d.agent) b.push('Agent DSI non installé')
   else {
@@ -211,17 +214,20 @@ const SOURCE_LABEL: Record<NonNullable<MigrationProfileMapping['source']>, strin
 }
 
 /**
- * Profils ONELA du poste. Un seul est conservé et transféré au compte Ouihelp (par défaut le
- * dernier connecté) ; les autres sont supprimés du poste à la bascule, clé de registre et
- * dossier compris. Éditable avant programmation.
+ * Profils ONELA du poste. La DSI coche ceux qu'elle conserve (aucun par défaut ; le dernier
+ * connecté est signalé) : chacun est transféré à son propre compte Ouihelp, le premier choisi
+ * est le profil principal (utilisateur principal Intune). Les autres sont supprimés du poste
+ * à la bascule, clé de registre et dossier compris. Éditable avant programmation.
  */
 function ProfileMap({
   profiles,
   editable,
   targets,
   setTargets,
-  mainSid,
   setMainSid,
+  extraSids,
+  setExtraSids,
+  busy = false,
 }: {
   profiles: MigrationProfileMapping[]
   editable: boolean
@@ -229,9 +235,14 @@ function ProfileMap({
   setTargets: (t: Record<string, string | null>) => void
   mainSid: string | null
   setMainSid: (sid: string | null) => void
+  extraSids: string[]
+  setExtraSids: (sids: string[]) => void
+  /** Aperçu en cours de recalcul : cases figées le temps de la réponse */
+  busy?: boolean
 }) {
   const [editing, setEditing] = useState<string | null>(null)
   const [value, setValue] = useState('')
+  const license = useAssignIntuneLicense()
   if (profiles.length === 0)
     return <p className="text-gray-500">Aucun profil d’utilisateur ONELA sur ce poste.</p>
   const setTarget = (sid: string, upn: string | null | undefined) => {
@@ -240,10 +251,35 @@ function ProfileMap({
     else next[sid] = upn
     setTargets(next)
   }
+  // Bascules programmées avant les profils multiples : pas de marque, le 1er conservé
+  const primarySid =
+    profiles.find((p) => p.primary)?.oldSid ?? profiles.find((p) => p.action === 'migrate')?.oldSid
+  const keptCount = profiles.filter((p) => p.action === 'migrate').length
+  // Un profil conservé devient le principal : l'ancien principal reste conservé
+  const makePrimary = (sid: string) => {
+    const next = extraSids.filter((x) => x !== sid)
+    if (primarySid && primarySid !== sid && !next.includes(primarySid)) next.push(primarySid)
+    setExtraSids(next)
+    setMainSid(sid)
+  }
+  // Le premier profil conservé est le principal, les suivants s'y ajoutent
+  const keep = (sid: string) => {
+    if (keptCount === 0) setMainSid(sid)
+    else setExtraSids([...extraSids, sid])
+  }
+  // Retirer le principal : le profil conservé suivant prend sa place
+  const unkeep = (sid: string) => {
+    const rest = extraSids.filter((x) => x !== sid)
+    if (sid === primarySid) {
+      setMainSid(rest[0] ?? null)
+      setExtraSids(rest.slice(1))
+    } else setExtraSids(rest)
+  }
   return (
     <table className="w-full">
       <thead>
         <tr className="text-left text-gray-400">
+          {editable && <th className="w-6 py-1 pr-2 font-normal" title="Profil conservé" />}
           <th className="py-1 pr-3 font-normal">Profil ONELA</th>
           <th className="py-1 pr-3 font-normal">Dernière connexion</th>
           <th className="py-1 pr-3 font-normal">Données locales</th>
@@ -253,6 +289,24 @@ function ProfileMap({
       <tbody>
         {profiles.map((p) => (
           <tr key={p.oldSid} className="border-t border-gray-100 align-top">
+            {editable && (
+              <td className="py-1 pr-2">
+                <input
+                  type="checkbox"
+                  className="mt-0.5 cursor-pointer disabled:cursor-wait"
+                  disabled={busy}
+                  title={
+                    p.action === 'migrate'
+                      ? 'Décocher : le profil sera supprimé du poste'
+                      : keptCount === 0
+                        ? 'Cocher : profil transféré à son compte Ouihelp (utilisateur principal Intune)'
+                        : 'Cocher : profil conservé en plus, repris par son propre compte Ouihelp'
+                  }
+                  checked={p.action === 'migrate'}
+                  onChange={() => (p.action === 'migrate' ? unkeep(p.oldSid) : keep(p.oldSid))}
+                />
+              </td>
+            )}
             <td className="py-1 pr-3 font-mono">{p.oldUpn ?? p.oldAccount ?? p.oldSid}</td>
             <td className="py-1 pr-3 text-gray-500">
               {p.lastLogonAt ? new Date(p.lastLogonAt).toLocaleDateString('fr-FR') : '—'}
@@ -264,13 +318,8 @@ function ProfileMap({
                   <span className="text-amber-700">
                     Supprimé du poste (registre et dossier C:\Users)
                   </span>
-                  {editable && (
-                    <button
-                      className="text-primary-600 hover:underline"
-                      onClick={() => setMainSid(p.oldSid)}
-                    >
-                      Conserver celui-ci
-                    </button>
+                  {editable && p.suggested && (
+                    <span className="text-gray-400">(dernier connecté)</span>
                   )}
                 </span>
               ) : editing === p.oldSid ? (
@@ -298,14 +347,31 @@ function ProfileMap({
               ) : (
                 <span className="flex flex-wrap items-center gap-2">
                   <span className="font-medium text-gray-700">
-                    Conservé
-                    {editable && (mainSid === p.oldSid ? ' (choix DSI)' : ' (dernier connecté)')},
-                    repris par
+                    {p.oldSid === primarySid
+                      ? `Conservé${keptCount > 1 ? ', principal' : ''}`
+                      : 'Conservé aussi'}
+                    , repris par
                   </span>
                   {p.newUpn ? (
                     <span className="font-mono text-gray-800">{p.newUpn}</span>
                   ) : (
                     <span className="text-red-600">{p.error ?? 'compte Ouihelp à choisir'}</span>
+                  )}
+                  {editable && p.missingLicenseUpn && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={license.isPending}
+                      title={`Attribue la licence EMS E3 à ${p.missingLicenseUpn} dans le tenant Ouihelp`}
+                      onClick={() => license.mutate(p.missingLicenseUpn!)}
+                    >
+                      {license.isPending && license.variables === p.missingLicenseUpn
+                        ? 'Attribution…'
+                        : 'Attribuer EMS E3'}
+                    </Button>
+                  )}
+                  {license.error && license.variables === p.missingLicenseUpn && (
+                    <span className="text-red-600">{(license.error as Error).message}</span>
                   )}
                   {p.newUpn && p.source && (
                     <span className="text-gray-400">({SOURCE_LABEL[p.source]})</span>
@@ -327,6 +393,15 @@ function ProfileMap({
                           onClick={() => setTarget(p.oldSid, undefined)}
                         >
                           Correspondance auto
+                        </button>
+                      )}
+                      {p.oldSid !== primarySid && (
+                        <button
+                          className="text-primary-600 hover:underline"
+                          title="Son compte Ouihelp devient l'utilisateur principal Intune du poste"
+                          onClick={() => makePrimary(p.oldSid)}
+                        >
+                          Profil principal
                         </button>
                       )}
                     </>
@@ -432,6 +507,8 @@ export function MigrationPanel({ d, canWrite }: { d: DeviceMigrationRecord; canW
   const [targets, setTargets] = useState<Record<string, string | null>>({})
   // Profil conservé et transféré ; null = le dernier connecté, choisi par le serveur
   const [mainSid, setMainSid] = useState<string | null>(null)
+  // Autres profils conservés (remplaçant d'un absent, poste partagé)
+  const [extraSids, setExtraSids] = useState<string[]>([])
   const m = d.migration
   const active = !!m && ACTIVE.includes(m.status)
   const block = blockers(d, mode)
@@ -439,20 +516,24 @@ export function MigrationPanel({ d, canWrite }: { d: DeviceMigrationRecord; canW
     d.id,
     targets,
     mainSid,
+    extraSids,
     canWrite && !active && mode === 'inplace' && !!d.agent
   )
   const previewProfiles = preview.data?.profiles ?? []
-  const mainProfile = previewProfiles.find((p) => p.action === 'migrate')
+  const keptProfiles = previewProfiles.filter((p) => p.action === 'migrate')
   const removedProfiles = previewProfiles.filter((p) => p.action === 'delete')
+  const keptError = keptProfiles.find((p) => p.error || !p.newSid)
   const previewBlock =
     mode === 'inplace' && preview.data
-      ? !mainProfile
-        ? 'Aucun profil d’utilisateur ONELA sur ce poste'
-        : mainProfile.error
-          ? `Profil conservé : ${mainProfile.error}`
-          : !mainProfile.newSid
-            ? 'Compte Ouihelp du profil conservé à choisir'
-            : null
+      ? keptProfiles.length === 0
+        ? previewProfiles.length === 0
+          ? 'Aucun profil d’utilisateur ONELA sur ce poste'
+          : 'Choisir au moins un profil à conserver'
+        : keptError
+          ? `Profil ${keptError.oldUpn ?? keptError.oldAccount} : ${
+              keptError.error ?? 'compte Ouihelp à choisir'
+            }`
+          : null
       : null
   const silentReset =
     m?.status === 'resetting' &&
@@ -473,10 +554,16 @@ export function MigrationPanel({ d, canWrite }: { d: DeviceMigrationRecord; canW
             <strong>{d.targetName}</strong>.
           </p>
           <p>
-            <strong>Windows, applications et fichiers sont conservés.</strong> Le profil de{' '}
-            <strong>{mainProfile?.oldUpn ?? mainProfile?.oldAccount}</strong> est transféré au
-            compte <strong>{mainProfile?.newUpn}</strong>. Les applications décochées dans le
-            catalogue « Applications » sont désinstallées.
+            <strong>Windows, applications et fichiers sont conservés.</strong>{' '}
+            {keptProfiles.length > 1 ? 'Profils transférés : ' : 'Le profil transféré : '}
+            {keptProfiles.map((k, i) => (
+              <span key={k.oldSid}>
+                {i > 0 && ', '}
+                <strong>{k.oldUpn ?? k.oldAccount}</strong> → <strong>{k.newUpn}</strong>
+                {keptProfiles.length > 1 && k.primary && ' (principal, utilisateur Intune)'}
+              </span>
+            ))}
+            . Les applications décochées dans le catalogue « Applications » sont désinstallées.
           </p>
           {removedProfiles.length > 0 && (
             <p className="text-amber-700">
@@ -487,7 +574,10 @@ export function MigrationPanel({ d, canWrite }: { d: DeviceMigrationRecord; canW
           )}
           <p>
             Deux redémarrages, puis l’utilisateur se connecte avec son adresse Ouihelp et retrouve
-            son bureau. Annulation possible jusqu’à l’étape « prêt ».
+            son bureau.
+            {keptProfiles.length > 1 &&
+              ' Chaque personne dont le profil est conservé se connecte avec sa propre adresse Ouihelp (« Autre utilisateur ») et retrouve le sien.'}{' '}
+            Annulation possible jusqu’à l’étape « prêt ».
           </p>
         </div>
       ),
@@ -500,6 +590,7 @@ export function MigrationPanel({ d, canWrite }: { d: DeviceMigrationRecord; canW
       promptUser,
       profileTargets: targets,
       mainProfileSid: mainSid,
+      extraProfileSids: extraSids,
     })
   }
 
@@ -675,6 +766,8 @@ export function MigrationPanel({ d, canWrite }: { d: DeviceMigrationRecord; canW
           setTargets={() => {}}
           mainSid={null}
           setMainSid={() => {}}
+          extraSids={[]}
+          setExtraSids={() => {}}
         />
       ) : (
         canWrite &&
@@ -692,7 +785,13 @@ export function MigrationPanel({ d, canWrite }: { d: DeviceMigrationRecord; canW
             targets={targets}
             setTargets={setTargets}
             mainSid={mainSid}
-            setMainSid={setMainSid}
+            setMainSid={(sid) => {
+              setMainSid(sid)
+              setExtraSids((prev) => prev.filter((x) => x !== sid))
+            }}
+            extraSids={extraSids}
+            setExtraSids={setExtraSids}
+            busy={preview.isFetching}
           />
         ))
       )}
