@@ -201,6 +201,12 @@ export const migrationApi = {
   // ── Annuaire ONELA partagé (step 8) ──
   pushOnelaContacts: (migrationId: string) =>
     apiClient.post<{ message: string; total: number }>(`/onela-contacts/push/${migrationId}`).then((r) => r.data),
+
+  // Retire les contacts ONELA (libellé « ONELA ») du compte Google du user. Irréversible.
+  removeOnelaContacts: (migrationId: string) =>
+    apiClient
+      .delete<{ message: string; deleted: number; errors: number; groupDeleted: boolean; hadGroup: boolean }>(`/onela-contacts/push/${migrationId}`)
+      .then((r) => r.data),
 }
 
 export const onelaContactsApi = {
@@ -211,6 +217,10 @@ export const onelaContactsApi = {
 
   stats: () =>
     apiClient.get<{ count: number }>('/onela-contacts/stats').then((r) => r.data),
+
+  // Retire les contacts ONELA de TOUS les comptes migrés (arrière-plan). Irréversible.
+  removeAll: () =>
+    apiClient.post<{ message: string; accounts: number }>('/onela-contacts/remove-all').then((r) => r.data),
 }
 
 export interface MigrationStats {

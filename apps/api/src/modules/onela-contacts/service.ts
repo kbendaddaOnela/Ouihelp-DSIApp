@@ -218,3 +218,112 @@ export async function pushContactsToUser(
 
   return { created, skipped, total: contacts.length, errors }
 }
+
+// ── Suppression (undo du push) ──────────────────────────────────────────────
+
+const RETRYABLE_STATUS = new Set([403, 429, 502, 503])
+const CONTACTS_MAX_RETRIES = 4
+
+/** fetch avec retry/backoff sur les erreurs transitoires People API. */
+async function peopleFetchWithRetry(url: string, init: RequestInit, label: string): Promise<Response> {
+  for (let attempt = 0; attempt < CONTACTS_MAX_RETRIES; attempt++) {
+    const res = await fetchWithTimeout(url, init)
+    if (res.ok || !RETRYABLE_STATUS.has(res.status) || attempt === CONTACTS_MAX_RETRIES - 1) {
+      return res
+    }
+    const backoff = Math.min(1000 * Math.pow(2, attempt + 1), 16000)
+    console.warn(`[onela-contacts] ${res.status} on ${label} (attempt ${attempt + 1}/${CONTACTS_MAX_RETRIES}), retry in ${backoff}ms`)
+    await new Promise((r) => setTimeout(r, backoff))
+  }
+  // inatteignable (la boucle retourne toujours au dernier essai), mais TS exige un retour
+  return fetchWithTimeout(url, init)
+}
+
+/** Trouve le groupe "ONELA" existant (sans le créer). */
+async function findOnelaGroup(token: string): Promise<string | null> {
+  const res = await peopleFetchWithRetry(
+    'https://people.googleapis.com/v1/contactGroups?pageSize=200',
+    { headers: { Authorization: `Bearer ${token}` } },
+    'listGroups'
+  )
+  if (!res.ok) return null
+  const data = (await res.json()) as { contactGroups?: Array<{ resourceName: string; name: string; formattedName?: string }> }
+  const existing = data.contactGroups?.find(
+    (g) => g.name === ONELA_GROUP_NAME || g.formattedName === ONELA_GROUP_NAME
+  )
+  return existing?.resourceName ?? null
+}
+
+/**
+ * Retire du compte Google du user tous les contacts poussés sous le libellé "ONELA".
+ * - Récupère les membres du groupe "ONELA" (uniquement les contacts qu'on a créés)
+ * - Les supprime par lots de 500 (people:batchDeleteContacts)
+ * - Supprime enfin le groupe "ONELA" devenu vide (libellé nettoyé)
+ * Idempotent : si aucun groupe "ONELA", c'est un no-op (deleted = 0).
+ * ⚠️ Irréversible côté Google (pas de corbeille pour les contacts supprimés par API).
+ */
+export async function removeContactsFromUser(
+  userEmail: string
+): Promise<{ deleted: number; errors: number; groupDeleted: boolean; hadGroup: boolean }> {
+  const token = await getGoogleAccessTokenForUser(userEmail, CONTACTS_SCOPE)
+  const groupResourceName = await findOnelaGroup(token)
+  if (!groupResourceName) {
+    return { deleted: 0, errors: 0, groupDeleted: false, hadGroup: false }
+  }
+
+  // Récupérer les resourceNames des membres du groupe ONELA
+  const memberResourceNames: string[] = []
+  const groupRes = await peopleFetchWithRetry(
+    `https://people.googleapis.com/v1/${groupResourceName}?maxMembers=50000`,
+    { headers: { Authorization: `Bearer ${token}` } },
+    'getGroupMembers'
+  )
+  if (groupRes.ok) {
+    const g = (await groupRes.json()) as { memberResourceNames?: string[] }
+    for (const rn of g.memberResourceNames ?? []) memberResourceNames.push(rn)
+  } else {
+    console.warn(`[onela-contacts] getGroupMembers ${groupRes.status} pour ${userEmail}`)
+  }
+
+  let deleted = 0
+  let errors = 0
+  const BATCH = 500
+
+  for (let i = 0; i < memberResourceNames.length; i += BATCH) {
+    const slice = memberResourceNames.slice(i, i + BATCH)
+    const chunkToken = await getGoogleAccessTokenForUser(userEmail, CONTACTS_SCOPE)
+    const res = await peopleFetchWithRetry(
+      'https://people.googleapis.com/v1/people:batchDeleteContacts',
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${chunkToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ resourceNames: slice }),
+      },
+      'batchDelete'
+    )
+    if (res.ok) {
+      deleted += slice.length
+    } else {
+      errors += slice.length
+      console.warn(`[onela-contacts] batchDelete ${res.status} pour ${userEmail}: ${(await res.text()).slice(0, 200)}`)
+    }
+    if (i + BATCH < memberResourceNames.length) await new Promise((r) => setTimeout(r, 500))
+  }
+
+  // Supprimer le groupe (libellé) devenu vide — deleteContacts=false par défaut,
+  // les contacts ont déjà été supprimés explicitement ci-dessus.
+  let groupDeleted = false
+  const delToken = await getGoogleAccessTokenForUser(userEmail, CONTACTS_SCOPE)
+  const delRes = await peopleFetchWithRetry(
+    `https://people.googleapis.com/v1/${groupResourceName}`,
+    { method: 'DELETE', headers: { Authorization: `Bearer ${delToken}` } },
+    'deleteGroup'
+  )
+  if (delRes.ok) {
+    groupDeleted = true
+  } else {
+    console.warn(`[onela-contacts] deleteGroup ${delRes.status} pour ${userEmail}`)
+  }
+
+  return { deleted, errors, groupDeleted, hadGroup: true }
+}

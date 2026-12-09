@@ -1,6 +1,6 @@
 import { useRef, useState, useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Upload, CheckCircle2, Clock, Users, RefreshCw, RotateCcw, ArrowUp, ArrowDown, BookUser, Cloud } from 'lucide-react'
+import { Upload, CheckCircle2, Clock, Users, RefreshCw, RotateCcw, ArrowUp, ArrowDown, BookUser, Cloud, Trash2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useMigrationStats, useImportTargets, useResetDone } from '../hooks/useMigration'
 import { onelaContactsApi, migrationApi } from '../api'
@@ -183,6 +183,7 @@ export function MigrationDashboard() {
   const [tab, setTab] = useState<'dept' | 'office'>('dept')
   const [onelaImportMsg, setOnelaImportMsg] = useState<string | null>(null)
   const [isImportingOnela, setIsImportingOnela] = useState(false)
+  const [isRemovingOnelaAll, setIsRemovingOnelaAll] = useState(false)
 
   const hasData = stats && stats.totals.total > 0
   const { confirm, alert } = useConfirm()
@@ -223,6 +224,32 @@ export function MigrationDashboard() {
     }
     reader.readAsText(file, 'UTF-8')
     e.target.value = ''
+  }
+
+  async function handleRemoveOnelaAll() {
+    const r = await confirm({
+      title: 'Retirer les contacts ONELA (tous les comptes)',
+      message:
+        `Retirer l'annuaire ONELA des contacts Google de TOUS les comptes migrés ?\n\n` +
+        `Pour chaque compte, les contacts portant le libellé « ONELA » (ceux poussés par l'appli) ` +
+        `seront supprimés, puis le libellé « ONELA » lui-même. Les contacts personnels ne sont pas touchés.\n\n` +
+        `⚠️ Irréversible : les contacts supprimés par l'API ne vont pas dans la corbeille Google. ` +
+        `Le traitement se fait en arrière-plan.`,
+      confirmLabel: 'Tout retirer',
+      tone: 'danger',
+    })
+    if (!r.confirmed) return
+    setIsRemovingOnelaAll(true)
+    setOnelaImportMsg(null)
+    try {
+      const res = await onelaContactsApi.removeAll()
+      setOnelaImportMsg(res.message)
+    } catch (err: unknown) {
+      const apiErr = (err as { response?: { data?: { error?: string } } })?.response?.data?.error
+      setOnelaImportMsg(`Erreur : ${apiErr || (err instanceof Error ? err.message : String(err))}`)
+    } finally {
+      setIsRemovingOnelaAll(false)
+    }
   }
 
   // Bonus "done" à ajouter aux totaux globaux pour refléter les overrides de département
@@ -373,6 +400,15 @@ export function MigrationDashboard() {
             {isImportingOnela ? 'Import…' : 'Importer annuaire ONELA'}
           </button>
           <input ref={onelaFileRef} type="file" accept=".csv,.txt" className="hidden" onChange={handleOnelaFile} />
+          <button
+            onClick={handleRemoveOnelaAll}
+            disabled={isRemovingOnelaAll}
+            className="flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-100 disabled:opacity-60"
+            title="Supprime les contacts libellés « ONELA » de tous les comptes migrés (irréversible)"
+          >
+            <Trash2 className="h-3 w-3" />
+            {isRemovingOnelaAll ? 'Retrait…' : 'Retirer annuaire ONELA (tous)'}
+          </button>
         </div>
       </div>
 

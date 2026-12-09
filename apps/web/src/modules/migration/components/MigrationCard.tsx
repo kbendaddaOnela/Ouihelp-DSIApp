@@ -81,6 +81,7 @@ function MigrationCardInner({ m, defaultExpanded = false }: { m: MigrationRecord
   const [dedupeMessage, setDedupeMessage] = useState<string | null>(null)
   const [onelaContactsMsg, setOnelaContactsMsg] = useState<string | null>(null)
   const [isPushingOnela, setIsPushingOnela] = useState(false)
+  const [isRemovingOnela, setIsRemovingOnela] = useState(false)
   const [isResumingFull, setIsResumingFull] = useState(false)
   const [isSendingCreds, setIsSendingCreds] = useState(false)
   const [sendCredsMsg, setSendCredsMsg] = useState<string | null>(null)
@@ -180,6 +181,31 @@ function MigrationCardInner({ m, defaultExpanded = false }: { m: MigrationRecord
       setOnelaContactsMsg(apiErr || (err instanceof Error ? err.message : 'Erreur inconnue'))
     } finally {
       setIsPushingOnela(false)
+    }
+  }
+
+  const handleRemoveOnelaContacts = async () => {
+    const r = await confirm({
+      title: 'Retirer les contacts ONELA',
+      message:
+        `Retirer l'annuaire ONELA des contacts Google de ${m.gohUpn} ?\n\n` +
+        `Tous les contacts portant le libellé « ONELA » (ceux que l'appli a poussés) seront ` +
+        `supprimés, puis le libellé « ONELA » lui-même. Les contacts personnels du user ne sont pas touchés.\n\n` +
+        `⚠️ Irréversible : les contacts supprimés par l'API ne vont pas dans la corbeille Google.`,
+      confirmLabel: 'Retirer',
+      tone: 'danger',
+    })
+    if (!r.confirmed) return
+    setIsRemovingOnela(true)
+    setOnelaContactsMsg(null)
+    try {
+      const res = await migrationApi.removeOnelaContacts(m.id)
+      setOnelaContactsMsg(res.message)
+    } catch (err: unknown) {
+      const apiErr = (err as { response?: { data?: { error?: string } } })?.response?.data?.error
+      setOnelaContactsMsg(apiErr || (err instanceof Error ? err.message : 'Erreur inconnue'))
+    } finally {
+      setIsRemovingOnela(false)
     }
   }
 
@@ -546,18 +572,29 @@ function MigrationCardInner({ m, defaultExpanded = false }: { m: MigrationRecord
         Pousse l'annuaire ONELA partagé (collègues pas encore migrés + listes de diffusion)
         dans les contacts Google de cet utilisateur, pour qu'il les retrouve facilement.
       </p>
-      <button
-        onClick={handlePushOnelaContacts}
-        disabled={isPushingOnela || !m.gohUpn}
-        title={!m.gohUpn ? 'Compte Google requis' : 'Ajoute l\'annuaire ONELA dans les contacts Google du user'}
-        className="flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-2 py-1.5 text-xs font-medium text-sky-700 hover:bg-sky-100 disabled:opacity-60"
-      >
-        <BookUser className={cn('h-3.5 w-3.5', isPushingOnela && 'animate-pulse')} />
-        {isPushingOnela ? 'Lancement…' : 'Intégrer les contacts ONELA'}
-      </button>
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          onClick={handlePushOnelaContacts}
+          disabled={isPushingOnela || isRemovingOnela || !m.gohUpn}
+          title={!m.gohUpn ? 'Compte Google requis' : 'Ajoute l\'annuaire ONELA dans les contacts Google du user'}
+          className="flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-2 py-1.5 text-xs font-medium text-sky-700 hover:bg-sky-100 disabled:opacity-60"
+        >
+          <BookUser className={cn('h-3.5 w-3.5', isPushingOnela && 'animate-pulse')} />
+          {isPushingOnela ? 'Lancement…' : 'Intégrer les contacts ONELA'}
+        </button>
+        <button
+          onClick={handleRemoveOnelaContacts}
+          disabled={isPushingOnela || isRemovingOnela || !m.gohUpn}
+          title={!m.gohUpn ? 'Compte Google requis' : 'Supprime les contacts libellés « ONELA » du compte Google du user (irréversible)'}
+          className="flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-2 py-1.5 text-xs font-medium text-red-700 hover:bg-red-100 disabled:opacity-60"
+        >
+          <Trash2 className={cn('h-3.5 w-3.5', isRemovingOnela && 'animate-pulse')} />
+          {isRemovingOnela ? 'Suppression…' : 'Retirer les contacts ONELA'}
+        </button>
+      </div>
       {onelaContactsMsg && (
         <p className={cn('rounded px-2 py-1 text-xs',
-          onelaContactsMsg.includes('arrière-plan') ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-700'
+          /arrière-plan|retiré|Aucun libellé/.test(onelaContactsMsg) ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-700'
         )}>{onelaContactsMsg}</p>
       )}
     </div>

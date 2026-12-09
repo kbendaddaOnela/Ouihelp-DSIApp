@@ -1,13 +1,13 @@
 import { Hono } from 'hono'
 import { randomUUID } from 'crypto'
-import { eq, sql } from 'drizzle-orm'
+import { eq, sql, isNotNull } from 'drizzle-orm'
 import { getDb } from '../../db/index'
 import { authMiddleware } from '../../middleware/auth'
 import { loadUserRole, requirePermission } from '../../middleware/rbac'
 import type { RbacVariables } from '../../middleware/rbac'
 import { onelaContacts } from './schema'
 import { migrations } from '../migration/schema'
-import { parseOnelaCsv, pushContactsToUser, type ParsedContact } from './service'
+import { parseOnelaCsv, pushContactsToUser, removeContactsFromUser, type ParsedContact } from './service'
 
 export const onelaContactsRouter = new Hono<{ Variables: RbacVariables }>()
 
@@ -85,4 +85,65 @@ onelaContactsRouter.post('/push/:migrationId', requirePermission('migration:writ
   })().catch(() => { /* already logged */ })
 
   return c.json({ message: `Intégration de ${contacts.length} contacts ONELA lancée pour ${gohUpn}`, total: contacts.length }, 202)
+})
+
+// ── Retirer les contacts ONELA d'un user (undo du push) ───────────────────────
+// ⚠️ Irréversible côté Google. Supprime les contacts du groupe "ONELA" + le libellé.
+onelaContactsRouter.delete('/push/:migrationId', requirePermission('migration:write'), async (c) => {
+  const db = getDb()
+  const [mig] = await db.select().from(migrations).where(eq(migrations.id, c.req.param('migrationId')))
+  if (!mig) return c.json({ error: 'Migration introuvable' }, 404)
+  if (!mig.gohUpn) return c.json({ error: 'Pas de compte Google associé' }, 400)
+  const gohUpn = mig.gohUpn
+
+  // Synchrone (un seul compte) pour renvoyer le bilan exact à l'UI.
+  try {
+    const result = await removeContactsFromUser(gohUpn)
+    const msg = !result.hadGroup
+      ? `Aucun libellé « ONELA » chez ${gohUpn} — rien à retirer.`
+      : `${result.deleted} contact(s) ONELA retiré(s) chez ${gohUpn}` +
+        (result.errors ? `, ${result.errors} en erreur` : '') +
+        (result.groupDeleted ? ' · libellé « ONELA » supprimé.' : ' · libellé non supprimé.')
+    return c.json({ message: msg, ...result })
+  } catch (err) {
+    const m = err instanceof Error ? err.message : String(err)
+    console.error(`[onela-contacts] remove ${gohUpn} échoué:`, m)
+    return c.json({ error: `Suppression échouée : ${m}` }, 500)
+  }
+})
+
+// ── Retirer les contacts ONELA sur TOUS les comptes migrés (masse) ────────────
+// ⚠️ Irréversible côté Google. Traité en arrière-plan, séquentiellement.
+onelaContactsRouter.post('/remove-all', requirePermission('migration:write'), async (c) => {
+  const db = getDb()
+  const rows = await db
+    .select({ gohUpn: migrations.gohUpn })
+    .from(migrations)
+    .where(isNotNull(migrations.gohUpn))
+
+  const upns = [...new Set(rows.map((r) => r.gohUpn).filter((u): u is string => !!u))]
+  if (upns.length === 0) {
+    return c.json({ error: 'Aucun compte Google associé à retirer' }, 400)
+  }
+
+  // Background séquentiel : éviter de saturer People API sur des centaines de comptes.
+  ;(async () => {
+    let totalDeleted = 0
+    let accountsTouched = 0
+    let accountsErrored = 0
+    for (const upn of upns) {
+      try {
+        const r = await removeContactsFromUser(upn)
+        if (r.hadGroup) accountsTouched++
+        totalDeleted += r.deleted
+      } catch (err) {
+        accountsErrored++
+        console.error(`[onela-contacts] remove-all ${upn} échoué:`, err instanceof Error ? err.message : String(err))
+      }
+      await new Promise((r) => setTimeout(r, 300))
+    }
+    console.log(`[onela-contacts] remove-all terminé : ${totalDeleted} contacts retirés sur ${accountsTouched}/${upns.length} comptes (${accountsErrored} en erreur)`)
+  })().catch(() => { /* already logged */ })
+
+  return c.json({ message: `Retrait des contacts ONELA lancé sur ${upns.length} compte(s) — traitement en arrière-plan.`, accounts: upns.length }, 202)
 })
