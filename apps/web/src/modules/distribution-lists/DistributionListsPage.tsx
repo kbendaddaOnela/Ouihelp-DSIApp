@@ -378,13 +378,8 @@ function RefList({ title, items, cls }: { title: string; items: { displayName: s
   )
 }
 
-function ComparisonView({
-  comparison,
-  groupName,
-}: {
-  comparison: NonNullable<DistributionListMembersResponse['comparison']>
-  groupName: string
-}) {
+function ComparisonView({ comparison }: { comparison: NonNullable<DistributionListMembersResponse['comparison']> }) {
+  const groupName = `${comparison.groupName} (${comparison.comparedWith === 'onela' ? 'ONELA' : 'Ouihelp'})`
   if (comparison.error) return <p className="text-red-600">Comparaison impossible : {comparison.error}</p>
   const aligned = comparison.onlyInGroup.length === 0 && comparison.onlyInList.length === 0
   return (
@@ -419,7 +414,7 @@ function MembersPanel({ list }: { list: DistributionListSummary }) {
       {list.managedBy.length > 0 && (
         <p className="text-gray-500">Propriétaires Exchange : {list.managedBy.join(', ')}</p>
       )}
-      {list.dynamicGroup?.onela.membershipRule && (
+      {list.dynamicGroup?.onela?.membershipRule && (
         <div>
           <span className="font-medium text-gray-700">Règle de {list.dynamicGroup.onela.name} : </span>
           <code className="break-all rounded bg-white px-1 py-0.5 text-[11px] text-indigo-800">{list.dynamicGroup.onela.membershipRule}</code>
@@ -433,7 +428,7 @@ function MembersPanel({ list }: { list: DistributionListSummary }) {
           </code>
         </div>
       )}
-      {data?.comparison && <ComparisonView comparison={data.comparison} groupName={list.dynamicGroup?.onela.name ?? 'groupe'} />}
+      {data?.comparison && <ComparisonView comparison={data.comparison} />}
       {isLoading ? (
         <div className="flex items-center gap-2 py-2 text-gray-400">
           <Loader2 className="h-4 w-4 animate-spin" /> Lecture des membres…
@@ -498,16 +493,23 @@ function DynamicGroupChecks({ dyn }: { dyn: DistributionListDynamicGroup }) {
   const cmp = dyn.comparison
   return (
     <div className="mt-1 space-y-0.5 text-[11px]">
-      <Check ok={dyn.onela.found} title={dyn.onela.error ?? undefined}>
-        ONELA <span className="font-mono">{dyn.onela.name}</span>
-        {dyn.onela.membersCount != null && <> · {dyn.onela.membersCount} membre(s)</>}
-        {dyn.onela.error && <> · {dyn.onela.error}</>}
-      </Check>
+      {dyn.onela ? (
+        <Check ok={dyn.onela.found} title={dyn.onela.error ?? undefined}>
+          ONELA <span className="font-mono">{dyn.onela.name}</span>
+          {dyn.onela.membersCount != null && <> · {dyn.onela.membersCount} membre(s)</>}
+          {dyn.onela.error && <> · {dyn.onela.error}</>}
+        </Check>
+      ) : (
+        <div className="text-gray-500">– ONELA : pas de groupe dynamique (liste remplie à la main)</div>
+      )}
       {cmp && (
-        <div className={`pl-3 ${cmp.onlyInGroup || cmp.onlyInList ? 'text-orange-700' : 'text-green-700'}`}>
+        <div
+          className={`pl-3 ${cmp.onlyInGroup || cmp.onlyInList ? 'text-orange-700' : 'text-green-700'}`}
+          title={`Comparé au groupe ${cmp.groupName}`}
+        >
           {cmp.onlyInGroup || cmp.onlyInList
-            ? `écarts avec la liste : ${cmp.onlyInGroup} manquant(s), ${cmp.onlyInList} en trop`
-            : 'liste identique au groupe'}
+            ? `écarts avec ${cmp.comparedWith === 'onela' ? 'le groupe ONELA' : 'le groupe Ouihelp'} : ${cmp.onlyInGroup} manquant(s) dans la liste, ${cmp.onlyInList} en trop`
+            : `liste identique au groupe ${cmp.comparedWith === 'onela' ? 'ONELA' : 'Ouihelp'}`}
         </div>
       )}
       <Check ok={!!dyn.ouihelp.found} title={dyn.ouihelp.error ?? undefined}>

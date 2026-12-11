@@ -116,12 +116,26 @@ test('recopie des membres : alias ONELA résolus, suspendus et introuvables éca
 
 // ── Groupes dynamiques ───────────────────────────────────────────────────────
 
-test('table DSI : 30 listes, GUID et adresses uniques', () => {
-  assert.equal(DL_DYNAMIC_GROUPS.length, 30)
-  assert.equal(new Set(DL_DYNAMIC_GROUPS.map((m) => m.listId)).size, 30)
-  assert.equal(new Set(DL_DYNAMIC_GROUPS.map((m) => m.onelaGroupId)).size, 30)
-  assert.equal(new Set(DL_DYNAMIC_GROUPS.map((m) => m.listEmail)).size, 30)
-  assert.ok(DL_DYNAMIC_GROUPS.every((m) => /^SG-DYN-ONELA-/.test(m.onelaGroupName) && m.listEmail.endsWith('@onela.com')))
+test('table DSI : 30 listes avec groupe ONELA + 2 rattachées seulement à Ouihelp, sans doublon', () => {
+  const withOnela = DL_DYNAMIC_GROUPS.filter((m) => m.onelaGroupId)
+  assert.equal(withOnela.length, 30)
+  assert.equal(DL_DYNAMIC_GROUPS.length, 32)
+  assert.equal(new Set(withOnela.map((m) => m.listId)).size, 30)
+  assert.equal(new Set(withOnela.map((m) => m.onelaGroupId)).size, 30)
+  assert.equal(new Set(DL_DYNAMIC_GROUPS.map((m) => m.listEmail)).size, 32)
+  assert.equal(new Set(DL_DYNAMIC_GROUPS.map((m) => m.ouihelpGroup)).size, 32)
+  assert.ok(withOnela.every((m) => /^SG-DYN-ONELA-/.test(m.onelaGroupName ?? '')))
+  assert.ok(DL_DYNAMIC_GROUPS.every((m) => m.ouihelpGroup.startsWith('ONELA - SG-DYN-') && m.listEmail.endsWith('@onela.com')))
+})
+
+test('nom Ouihelp repris du fichier : coquille NORMENDIE et listes sans groupe ONELA', () => {
+  const rs = mappingFor({ id: 'x', entraId: null, addresses: ['rs-nord-normandie@onela.com'] })
+  assert.equal(rs?.ouihelpGroup, 'ONELA - SG-DYN-RS-NORD_NORMENDIE_EST')
+  const agences = mappingFor({ id: 'x', entraId: 'y', addresses: ['agences@onela.com'] })
+  assert.equal(agences?.onelaGroupId, null)
+  assert.equal(agences?.ouihelpGroup, 'ONELA - SG-DYN-AGENCES')
+  // Les listes « .Agence(s) Région … » n'ont aucun groupe dans le fichier
+  assert.equal(mappingFor({ id: 'x', entraId: 'y', addresses: ['agencesregionidfest@onela.com'] }), null)
 })
 
 test('liste rattachée par objet Entra, sinon par adresse', () => {

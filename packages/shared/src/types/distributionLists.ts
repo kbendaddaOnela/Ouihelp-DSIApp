@@ -34,6 +34,9 @@ export interface DistributionListMemberRef {
 
 /** Comparaison des membres : groupe dynamique ONELA vs membres réellement affectés à la liste. */
 export interface DistributionListComparison {
+  /** Groupe comparé à la liste : le groupe dynamique ONELA, sinon le groupe Ouihelp */
+  comparedWith: 'onela' | 'ouihelp'
+  groupName: string
   both: number
   /** Dans le groupe dynamique mais pas dans la liste */
   onlyInGroup: number
@@ -43,6 +46,7 @@ export interface DistributionListComparison {
 
 /** Groupe dynamique qui alimente la liste, et son équivalent Ouihelp / Google. */
 export interface DistributionListDynamicGroup {
+  /** null : la liste n'a pas de groupe dynamique ONELA, seulement un groupe Ouihelp */
   onela: {
     id: string
     name: string
@@ -50,7 +54,7 @@ export interface DistributionListDynamicGroup {
     membershipRule: string | null
     membersCount: number | null
     error: string | null
-  }
+  } | null
   comparison: DistributionListComparison | null
   ouihelp: {
     expectedName: string
@@ -121,6 +125,8 @@ export interface DistributionListMembersResponse {
   googleMembers: string[] | null
   /** Écarts entre le groupe dynamique ONELA et la liste (null : pas de groupe dynamique) */
   comparison: {
+    comparedWith: 'onela' | 'ouihelp'
+    groupName: string
     onlyInGroup: DistributionListMemberRef[]
     onlyInList: DistributionListMemberRef[]
     both: number
