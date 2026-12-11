@@ -9,8 +9,9 @@
 // Google qui doit porter l'adresse @onela.com de la liste.
 //
 // Le nom du groupe Ouihelp vient du fichier corresp.xlsx (feuille DL-ONELA, colonne
-// « Groupe DYN OH ») et non d'une règle : il porte des coquilles qu'aucune règle ne
-// devine (`RS-NORD_NORMANDIE_EST` côté ONELA → `RS-NORD_NORMENDIE_EST` côté Ouihelp).
+// « Groupe DYN OH ») et non d'une règle : les noms ne suivent pas toujours ceux d'ONELA
+// (coquille `RA-NORD_NORMENDIE_EST` côté ONELA). La coquille NORMENDIE du fichier côté Ouihelp
+// a été corrigée dans Entra Ouihelp le 11/12/2026 : la table suit le nom corrigé (NORMANDIE).
 // Deux listes (.Agences, .Directeursregionaux) n'ont pas de groupe dynamique ONELA
 // mais sont rattachées à un groupe Ouihelp.
 //
@@ -45,7 +46,7 @@ export const DL_DYNAMIC_GROUPS: DynamicGroupMapping[] = [
   { onelaGroupId: 'ad1b56f8-a08e-4965-ad97-ab3af0a6cb4f', onelaGroupName: 'SG-DYN-ONELA-FINANCE-CDG', listId: '9d4f92d3-4419-4304-805a-105461ed98e8', listName: '.cdg', listEmail: 'cdg@onela.com', ouihelpGroup: 'ONELA - SG-DYN-FINANCE-CDG' },
   { onelaGroupId: '7533c032-0dd0-411f-ab11-e2c80c54eefe', onelaGroupName: 'SG-DYN-ONELA-RA-IDF_EST', listId: 'a7881d80-9643-423a-a7c0-54c31d7a339d', listName: '.RA IDF EST', listEmail: 'ra-idf-est@onela.com', ouihelpGroup: 'ONELA - SG-DYN-RA-IDF_EST' },
   { onelaGroupId: '0e1fd71c-a22d-4b0a-ac2e-6d8feb537e24', onelaGroupName: 'SG-DYN-ONELA-RA-IDF_OUEST', listId: '1ac80c82-71d4-4c58-8bdc-0deaddb7f301', listName: '.RA IDF OUEST', listEmail: 'ra-idf-ouest@onela.com', ouihelpGroup: 'ONELA - SG-DYN-RA-IDF_OUEST' },
-  { onelaGroupId: '9cd63138-3123-4993-94ba-1a534c0932f7', onelaGroupName: 'SG-DYN-ONELA-RA-NORD_NORMENDIE_EST', listId: '5101d791-dc26-46b1-9bf0-7c58dc9dcfcd', listName: '.RA NORD NORMANDIE EST', listEmail: 'ra-nord-normandie@onela.com', ouihelpGroup: 'ONELA - SG-DYN-RA-NORD_NORMENDIE_EST' },
+  { onelaGroupId: '9cd63138-3123-4993-94ba-1a534c0932f7', onelaGroupName: 'SG-DYN-ONELA-RA-NORD_NORMENDIE_EST', listId: '5101d791-dc26-46b1-9bf0-7c58dc9dcfcd', listName: '.RA NORD NORMANDIE EST', listEmail: 'ra-nord-normandie@onela.com', ouihelpGroup: 'ONELA - SG-DYN-RA-NORD_NORMANDIE_EST' },
   { onelaGroupId: '4cf34b79-5049-4727-8c94-4a2b3549cec1', onelaGroupName: 'SG-DYN-ONELA-RA-OUEST_SUD_OUEST', listId: 'f2501910-e5c7-454b-b213-997559b702b4', listName: '.RA OUEST SUD OUEST', listEmail: 'ra-ouest-sud-ouest@onela.com', ouihelpGroup: 'ONELA - SG-DYN-RA-OUEST_SUD_OUEST' },
   { onelaGroupId: '8908510c-33ee-4527-abd8-266ccc07df9e', onelaGroupName: 'SG-DYN-ONELA-RA-Rhône Alpes', listId: '43fb03b7-c09f-4aed-8b71-25b27650ee3f', listName: '.RA RHONE ALPES', listEmail: 'ra-rhone-alpes@onela.com', ouihelpGroup: 'ONELA - SG-DYN-RA-Rhône Alpes' },
   { onelaGroupId: '34081207-a6ed-4de2-a2db-1310429dd1a4', onelaGroupName: 'SG-DYN-ONELA-RA-SUD_EST', listId: '3f629100-dad4-433f-955e-4f85ecb1692b', listName: '.RA SUD EST', listEmail: 'ra-sud-est@onela.com', ouihelpGroup: 'ONELA - SG-DYN-RA-SUD_EST' },
@@ -54,7 +55,7 @@ export const DL_DYNAMIC_GROUPS: DynamicGroupMapping[] = [
   { onelaGroupId: '22f79ef7-bc61-4efb-a352-23835222b9b9', onelaGroupName: 'SG-DYN-ONELA-RH-PAIE', listId: 'cc8885c0-4adc-4286-91af-26d314bc24a1', listName: '.Paie', listEmail: 'paie@onela.com', ouihelpGroup: 'ONELA - SG-DYN-RH-PAIE' },
   { onelaGroupId: '6395adb2-901c-42c2-87be-6beacbd24d55', onelaGroupName: 'SG-DYN-ONELA-RS-IDF_EST', listId: 'ce124a55-78ef-4089-ba69-a0a106591748', listName: '.RS IDF EST', listEmail: 'rs-idf-est@onela.com', ouihelpGroup: 'ONELA - SG-DYN-RS-IDF_EST' },
   { onelaGroupId: '64bd449a-6e58-456e-aaff-fa50cf430202', onelaGroupName: 'SG-DYN-ONELA-RS-IDF_OUEST', listId: '0d774b3a-25ca-4415-a37d-e5e2da09562b', listName: '.RS IDF OUEST', listEmail: 'rs-idf-ouest@onela.com', ouihelpGroup: 'ONELA - SG-DYN-RS-IDF_OUEST' },
-  { onelaGroupId: '1142ae8a-ef1e-4fea-96f2-2ffa5a9b2c66', onelaGroupName: 'SG-DYN-ONELA-RS-NORD_NORMANDIE_EST', listId: '4c2dd131-f28f-40c6-9aa2-87db6c88c2ea', listName: '.RS NORD NORMANDIE EST', listEmail: 'rs-nord-normandie@onela.com', ouihelpGroup: 'ONELA - SG-DYN-RS-NORD_NORMENDIE_EST' },
+  { onelaGroupId: '1142ae8a-ef1e-4fea-96f2-2ffa5a9b2c66', onelaGroupName: 'SG-DYN-ONELA-RS-NORD_NORMANDIE_EST', listId: '4c2dd131-f28f-40c6-9aa2-87db6c88c2ea', listName: '.RS NORD NORMANDIE EST', listEmail: 'rs-nord-normandie@onela.com', ouihelpGroup: 'ONELA - SG-DYN-RS-NORD_NORMANDIE_EST' },
   { onelaGroupId: 'c4530ae4-2926-4bc1-961f-f63136871fd2', onelaGroupName: 'SG-DYN-ONELA-RS-OUEST_SUD_OUEST', listId: '06af9966-25a6-42c3-9669-557fe9b16a91', listName: '.RS OUEST SUD OUEST', listEmail: 'rs-ouest-sud-ouest@onela.com', ouihelpGroup: 'ONELA - SG-DYN-RS-OUEST_SUD_OUEST' },
   { onelaGroupId: '1fd3a440-3b39-4030-bbea-74fa217d20e7', onelaGroupName: 'SG-DYN-ONELA-RS-Rhône Alpes', listId: '7f0a963a-62ec-4150-9c7c-0fbf58f5d59d', listName: '.RS RHONE ALPES', listEmail: 'rs-rhone-alpes@onela.com', ouihelpGroup: 'ONELA - SG-DYN-RS-Rhône Alpes' },
   { onelaGroupId: 'a38b9614-7bff-4267-8751-1d571b0d5ac8', onelaGroupName: 'SG-DYN-ONELA-RS-SUD_EST', listId: 'bd528baa-5427-4bd2-a9a9-3e94934a76a4', listName: '.RS SUD EST', listEmail: 'rs-sud-est@onela.com', ouihelpGroup: 'ONELA - SG-DYN-RS-SUD_EST' },

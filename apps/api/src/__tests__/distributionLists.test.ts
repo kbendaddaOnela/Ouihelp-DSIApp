@@ -130,9 +130,11 @@ test('table DSI : 30 listes avec groupe ONELA + 2 rattachées seulement à Ouihe
   assert.ok(DL_DYNAMIC_GROUPS.every((m) => m.ouihelpGroup.startsWith('ONELA - SG-DYN-') && m.listEmail.endsWith('@onela.com')))
 })
 
-test('nom Ouihelp repris du fichier : coquille NORMENDIE et listes sans groupe ONELA', () => {
+test('nom Ouihelp : NORMANDIE corrigé dans Entra Ouihelp, listes sans groupe ONELA', () => {
   const rs = mappingFor({ id: 'x', entraId: null, addresses: ['rs-nord-normandie@onela.com'] })
-  assert.equal(rs?.ouihelpGroup, 'ONELA - SG-DYN-RS-NORD_NORMENDIE_EST')
+  assert.equal(rs?.ouihelpGroup, 'ONELA - SG-DYN-RS-NORD_NORMANDIE_EST')
+  const ra = mappingFor({ id: 'x', entraId: null, addresses: ['ra-nord-normandie@onela.com'] })
+  assert.equal(ra?.ouihelpGroup, 'ONELA - SG-DYN-RA-NORD_NORMANDIE_EST')
   const agences = mappingFor({ id: 'x', entraId: 'y', addresses: ['agences@onela.com'] })
   assert.equal(agences?.onelaGroupId, null)
   assert.equal(agences?.ouihelpGroup, 'ONELA - SG-DYN-AGENCES')
