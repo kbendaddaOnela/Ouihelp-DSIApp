@@ -133,6 +133,24 @@ export type {
 } from './types/mailboxDelegation'
 
 export type {
+  DistributionListFeed,
+  DistributionListGoogleStatus,
+  DistributionListGoogleGroup,
+  DistributionListSummary,
+  DistributionListsResponse,
+  DistributionListMember,
+  DistributionListMembersResponse,
+  CreateDistributionGroupRequest,
+  DistributionListActionResult,
+  LinkDistributionGroupRequest,
+  CopyDistributionMembersRequest,
+  DistributionListGoogleGroupsResponse,
+  DistributionListActionType,
+  DistributionListActionRecord,
+  DistributionListHistoryResponse,
+} from './types/distributionLists'
+
+export type {
   DeviceJoinType,
   DeviceMigrationState,
   DeviceEntraObject,

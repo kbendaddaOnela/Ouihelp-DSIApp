@@ -21,7 +21,7 @@ import type {
 import { getDb } from '../../db/index'
 import { mapLimit } from '../../lib/mapLimit'
 import { domainCutoverRuns, domainCutoverActions, type DomainCutoverRun } from './schema'
-import { graphGet, graphList, graphPatch, graphDelete, invokeExchange } from './onelaApis'
+import { graphGet, graphList, graphPatch, graphDelete, invokeExchange } from '../../integrations/microsoft/onelaAdmin'
 import {
   isOnDomain,
   normalizeRecipient,

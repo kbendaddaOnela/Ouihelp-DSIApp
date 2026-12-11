@@ -1,4 +1,4 @@
-// Accès Graph et Exchange Online au tenant ONELA, pour le module « Bascule onela.com ».
+// Accès Graph et Exchange Online (administration) au tenant ONELA : bascule onela.com, listes de diffusion.
 //
 // Exchange : API d'administration REST (`InvokeCommand`), le même canal que le routage des
 // nouveaux arrivants (accounts/onelaRoutingService.ts). L'application ONELA doit avoir
@@ -9,7 +9,7 @@
 // écriture des UPN (User.ReadWrite.All), purge de la corbeille et retrait du domaine
 // (Domain.ReadWrite.All).
 import { fetchWithTimeout } from '../../lib/httpClient'
-import { getAccessToken, getOnelaToken, onelaCreds } from '../../integrations/microsoft/auth'
+import { getAccessToken, getOnelaToken, onelaCreds } from './auth'
 
 const GRAPH = 'https://graph.microsoft.com/v1.0'
 

@@ -14,6 +14,7 @@ import {
   Ticket,
   Globe,
   MailOpen,
+  ListTree,
   type LucideIcon,
 } from 'lucide-react'
 import type { Permission } from '@dsi-app/shared'
@@ -87,6 +88,14 @@ export const APP_ROUTES: AppRoute[] = [
     requiredPermissions: ['migration:read'],
     inNav: true,
     component: lazy(() => import('@/modules/domain-cutover/DomainCutoverPage')),
+  },
+  {
+    path: 'distribution-lists',
+    label: 'Migration listes de diffusion',
+    icon: ListTree,
+    requiredPermissions: ['migration:read'],
+    inNav: true,
+    component: lazy(() => import('@/modules/distribution-lists/DistributionListsPage')),
   },
   {
     path: 'accounts',

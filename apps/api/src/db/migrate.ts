@@ -808,6 +808,24 @@ async function ensureSchemaPatches() {
       )`,
     },
     {
+      table: 'distribution_list_actions',
+      ddl: `CREATE TABLE \`distribution_list_actions\` (
+        \`id\` varchar(36) NOT NULL,
+        \`list_email\` varchar(255) NOT NULL,
+        \`list_name\` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+        \`action\` enum('create_group','add_alias','copy_members') NOT NULL,
+        \`google_group_email\` varchar(255) NOT NULL,
+        \`detail\` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+        \`status\` enum('success','error') NOT NULL,
+        \`error_details\` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+        \`initiated_by\` varchar(255) NOT NULL,
+        \`created_at\` timestamp NOT NULL DEFAULT (now()),
+        PRIMARY KEY (\`id\`),
+        KEY \`idx_distribution_list_email\` (\`list_email\`),
+        KEY \`idx_distribution_list_created\` (\`created_at\`)
+      )`,
+    },
+    {
       table: 'device_migrations',
       ddl: `CREATE TABLE \`device_migrations\` (
         \`id\` varchar(36) NOT NULL,

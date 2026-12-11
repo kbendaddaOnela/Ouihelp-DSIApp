@@ -14,6 +14,7 @@ import { mailboxDelegationRouter } from '../modules/mailbox-delegation/routes'
 import { deviceMigrationRouter } from '../modules/device-migration/routes'
 import { deviceAgentRouter } from '../modules/device-migration/agentRoutes'
 import { domainCutoverRouter } from '../modules/domain-cutover/routes'
+import { distributionListsRouter } from '../modules/distribution-lists/routes'
 
 export const apiRouter = new Hono()
 
@@ -31,6 +32,7 @@ apiRouter.route('/offboarding', offboardingRouter)
 apiRouter.route('/mailbox-delegation', mailboxDelegationRouter)
 apiRouter.route('/device-migration', deviceMigrationRouter)
 apiRouter.route('/domain-cutover', domainCutoverRouter)
+apiRouter.route('/distribution-lists', distributionListsRouter)
 // Appelé par l'agent installé sur les PC : authentification propre (clé d'enrôlement + jeton par poste)
 apiRouter.route('/device-agent', deviceAgentRouter)
 
