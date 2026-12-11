@@ -135,6 +135,51 @@ export interface DistributionListMembersResponse {
   error: string | null
 }
 
+// ── Groupes Entra (ONELA et Ouihelp) comme source de membres ────────────────
+
+export type EntraTenant = 'onela' | 'ouihelp'
+
+export interface EntraGroupSource {
+  tenant: EntraTenant
+  id: string
+}
+
+export interface EntraGroupSummary {
+  tenant: EntraTenant
+  id: string
+  displayName: string
+  mail: string | null
+  description: string | null
+  /** Appartenance dynamique (règle Entra) */
+  dynamic: boolean
+  membershipRule: string | null
+  kind: 'microsoft365' | 'securite' | 'securite-messagerie' | 'distribution'
+}
+
+export interface EntraGroupsResponse {
+  groups: EntraGroupSummary[]
+  /** Page suivante (à renvoyer tel quel), null s'il n'y en a plus */
+  nextCursor: string | null
+}
+
+export interface EntraGroupMembersResponse {
+  /** Utilisateurs du groupe (groupes imbriqués aplatis), avec leur compte Google */
+  members: DistributionListMember[]
+  error: string | null
+}
+
+/** Groupe Google alimenté par les membres de groupes Entra choisis, hors liste de diffusion. */
+export interface EntraToGoogleRequest {
+  sourceGroups: EntraGroupSource[]
+  /** true : crée le groupe `groupEmail` ; false : ajoute les membres au groupe existant */
+  createGroup: boolean
+  groupEmail: string
+  name?: string
+  description?: string
+  /** Qui peut écrire au groupe créé (défaut : adresses de l'organisation) */
+  whoCanPost?: 'organisation' | 'tout-le-monde'
+}
+
 export interface CreateDistributionGroupRequest {
   listId: string
   /** Adresse principale du groupe Google à créer */
@@ -143,6 +188,8 @@ export interface CreateDistributionGroupRequest {
   description?: string
   /** Recopie les membres résolus chez Google */
   copyMembers: boolean
+  /** Membres pris dans ces groupes Entra au lieu des membres de la liste */
+  sourceGroups?: EntraGroupSource[]
 }
 
 export interface DistributionListActionResult {
@@ -168,6 +215,8 @@ export interface LinkDistributionGroupRequest {
 export interface CopyDistributionMembersRequest {
   listId: string
   groupEmail: string
+  /** Membres pris dans ces groupes Entra au lieu des membres de la liste */
+  sourceGroups?: EntraGroupSource[]
 }
 
 export interface DistributionListGoogleGroupsResponse {

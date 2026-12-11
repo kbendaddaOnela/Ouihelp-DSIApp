@@ -151,6 +151,12 @@ export type {
   DistributionListActionType,
   DistributionListActionRecord,
   DistributionListHistoryResponse,
+  EntraTenant,
+  EntraGroupSource,
+  EntraGroupSummary,
+  EntraGroupsResponse,
+  EntraGroupMembersResponse,
+  EntraToGoogleRequest,
 } from './types/distributionLists'
 
 export type {

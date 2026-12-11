@@ -14,6 +14,7 @@ import {
   planMemberCopy,
   type OnelaList,
 } from '../modules/distribution-lists/matching'
+import { isSafeGroupsCursor, validSources } from '../modules/distribution-lists/entraGroups'
 import { DL_DYNAMIC_GROUPS, mappingFor, ouihelpGroupName } from '../modules/distribution-lists/dynamicGroups'
 
 function list(raw: Record<string, unknown>, dynamic = false): OnelaList {
@@ -184,4 +185,20 @@ test('comparaison groupe dynamique / liste par adresse commune', () => {
   assert.equal(cmp.both, 2)
   assert.deepEqual(cmp.onlyInGroup.map((m) => m.email), ['c@onela.com'])
   assert.deepEqual(cmp.onlyInList.map((m) => m.email), ['z@onela.com'])
+})
+
+test('groupes Entra : contrôle des sources et du curseur de pagination', () => {
+  const id = '1142ae8a-ef1e-4fea-96f2-2ffa5a9b2c66'
+  assert.deepEqual(validSources([{ tenant: 'onela', id, extra: 1 }]), [{ tenant: 'onela', id }])
+  assert.equal(validSources([]), null)
+  assert.equal(validSources([{ tenant: 'autre', id }]), null)
+  assert.equal(validSources([{ tenant: 'ouihelp', id: '../users' }]), null)
+  assert.equal(validSources(Array.from({ length: 21 }, () => ({ tenant: 'onela', id }))), null)
+  assert.equal(validSources('x'), null)
+
+  assert.ok(isSafeGroupsCursor('https://graph.microsoft.com/v1.0/groups?$skiptoken=abc'))
+  assert.equal(isSafeGroupsCursor('https://evil.example/v1.0/groups'), false)
+  assert.equal(isSafeGroupsCursor('https://graph.microsoft.com/v1.0/users?$skiptoken=abc'), false)
+  assert.equal(isSafeGroupsCursor('http://graph.microsoft.com/v1.0/groups'), false)
+  assert.equal(isSafeGroupsCursor('pas une url'), false)
 })

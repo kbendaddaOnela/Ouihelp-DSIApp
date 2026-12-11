@@ -19,13 +19,16 @@ import {
   NotFoundError,
   copyMembersToGroup,
   createGroupForList,
+  entraGroupsToGoogle,
   findList,
+  getEntraGroupMembers,
   getListMembers,
   linkGroupToList,
   listDistributionLists,
   searchGoogleGroups,
 } from './service'
 import type { OnelaList } from './matching'
+import { listEntraGroups, validSources } from './entraGroups'
 import type {
   CopyDistributionMembersRequest,
   CreateDistributionGroupRequest,
@@ -35,6 +38,9 @@ import type {
   DistributionListHistoryResponse,
   DistributionListMembersResponse,
   DistributionListsResponse,
+  EntraGroupMembersResponse,
+  EntraGroupsResponse,
+  EntraToGoogleRequest,
   LinkDistributionGroupRequest,
 } from '@dsi-app/shared'
 
@@ -155,8 +161,10 @@ distributionListsRouter.post('/create', requirePermission('migration:write'), as
   if (!body.listId || !body.groupEmail?.trim() || !body.name?.trim()) {
     return c.json({ error: 'Bad Request', message: 'listId, groupEmail et name sont requis' }, 400)
   }
+  const sourceGroups = body.sourceGroups?.length ? validSources(body.sourceGroups) : undefined
+  if (sourceGroups === null) return c.json({ error: 'Bad Request', message: 'sourceGroups invalide (1 à 20 groupes)' }, 400)
   const out = await runAction('create_group', body.listId, body.groupEmail.trim(), c.get('dbUser').email, () =>
-    createGroupForList({ ...body, copyMembers: body.copyMembers === true }),
+    createGroupForList({ ...body, copyMembers: body.copyMembers === true, sourceGroups }),
   )
   if (out.ok) return c.json<DistributionListActionResult>(out.result)
   return c.json({ error: 'Creation failed', message: errMsg(out.err) }, statusOf(out.err))
@@ -179,11 +187,71 @@ distributionListsRouter.post('/copy-members', requirePermission('migration:write
   if (!body.listId || !body.groupEmail?.trim()) {
     return c.json({ error: 'Bad Request', message: 'listId et groupEmail sont requis' }, 400)
   }
+  const sourceGroups = body.sourceGroups?.length ? validSources(body.sourceGroups) : undefined
+  if (sourceGroups === null) return c.json({ error: 'Bad Request', message: 'sourceGroups invalide (1 à 20 groupes)' }, 400)
   const out = await runAction('copy_members', body.listId, body.groupEmail.trim(), c.get('dbUser').email, () =>
-    copyMembersToGroup(body),
+    copyMembersToGroup({ ...body, sourceGroups }),
   )
   if (out.ok) return c.json<DistributionListActionResult>(out.result)
   return c.json({ error: 'Copy failed', message: errMsg(out.err) }, statusOf(out.err))
+})
+
+// ── Groupes Entra ONELA / Ouihelp ────────────────────────────────────────────
+distributionListsRouter.get('/entra-groups', requirePermission('migration:read'), async (c) => {
+  const tenant = c.req.query('tenant')
+  if (tenant !== 'onela' && tenant !== 'ouihelp') return c.json({ error: 'Bad Request', message: 'tenant : onela ou ouihelp' }, 400)
+  try {
+    return c.json<EntraGroupsResponse>(
+      await listEntraGroups(tenant, c.req.query('q') ?? '', c.req.query('cursor') || null),
+    )
+  } catch (err) {
+    return c.json({ error: 'Graph error', message: errMsg(err) }, 502)
+  }
+})
+
+distributionListsRouter.get('/entra-groups/:tenant/:id/members', requirePermission('migration:read'), async (c) => {
+  const sources = validSources([{ tenant: c.req.param('tenant'), id: c.req.param('id') }])
+  if (!sources) return c.json({ error: 'Bad Request', message: 'Groupe invalide' }, 400)
+  return c.json<EntraGroupMembersResponse>(await getEntraGroupMembers(sources[0]!))
+})
+
+distributionListsRouter.post('/entra-to-google', requirePermission('migration:write'), async (c) => {
+  const body = await c.req.json<EntraToGoogleRequest>()
+  const sourceGroups = validSources(body.sourceGroups)
+  if (!sourceGroups) return c.json({ error: 'Bad Request', message: 'Choisissez de 1 à 20 groupes' }, 400)
+  if (!body.groupEmail?.trim() || (body.createGroup && !body.name?.trim())) {
+    return c.json({ error: 'Bad Request', message: 'groupEmail (et name pour une création) requis' }, 400)
+  }
+  const initiatedBy = c.get('dbUser').email
+  const action: DistributionListActionType = body.createGroup ? 'create_group' : 'copy_members'
+  const groupEmail = body.groupEmail.trim().toLowerCase()
+  // Pas de liste ici : le journal porte l'adresse du groupe et les groupes source
+  const sourceLabel = `Groupes : ${sourceGroups.map((s) => `${s.tenant}/${s.id}`).join(', ')}`.slice(0, 255)
+  try {
+    const { names, result } = await entraGroupsToGoogle({ ...body, createGroup: body.createGroup === true, sourceGroups })
+    await logAction({
+      list: { primarySmtpAddress: result.groupEmail, displayName: `Groupes : ${names.join(', ')}`.slice(0, 255) },
+      listId: result.groupEmail,
+      action,
+      googleGroupEmail: result.groupEmail,
+      status: 'success',
+      detail: describe(result),
+      initiatedBy,
+    })
+    console.log(`[distribution-lists] ${action} groupes Entra → ${result.groupEmail} par ${initiatedBy}`)
+    return c.json<DistributionListActionResult>(result)
+  } catch (err) {
+    await logAction({
+      list: { primarySmtpAddress: groupEmail, displayName: sourceLabel },
+      listId: groupEmail,
+      action,
+      googleGroupEmail: groupEmail,
+      status: 'error',
+      errorDetails: errMsg(err),
+      initiatedBy,
+    })
+    return c.json({ error: 'Action failed', message: errMsg(err) }, statusOf(err))
+  }
 })
 
 // ── Journal ──────────────────────────────────────────────────────────────────

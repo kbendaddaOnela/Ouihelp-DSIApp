@@ -13,9 +13,8 @@
 // Après une action, seul l'annuaire Google est relu.
 
 import { GraphError, graphGet, graphList, invokeExchange } from '../../integrations/microsoft/onelaAdmin'
-import { getMsToken, ouihelpCreds } from '../../integrations/microsoft/auth'
-import { fetchWithTimeout } from '../../lib/httpClient'
 import { DL_DYNAMIC_GROUPS, mappingFor, ouihelpGroupName, type DynamicGroupMapping } from './dynamicGroups'
+import { entraGroupUsers, loadSourceMembers, onelaGroupUsers, ouihelpGraph, ouihelpGroupUsers } from './entraGroups'
 import {
   addGroupAlias,
   addGroupMember,
@@ -29,6 +28,9 @@ import {
 } from '../../integrations/google/groups'
 import { mapLimit } from '../../lib/mapLimit'
 import type {
+  EntraGroupMembersResponse,
+  EntraGroupSource,
+  EntraToGoogleRequest,
   DistributionListActionResult,
   DistributionListDynamicGroup,
   DistributionListGoogleGroup,
@@ -100,17 +102,6 @@ interface DynamicState {
 
 // ── Groupes dynamiques : ONELA (source) et Ouihelp (cible) ──────────────────
 
-async function ouihelpGraph(path: string, headers: Record<string, string> = {}): Promise<Response> {
-  const { tid, cid, sec } = ouihelpCreds()
-  const token = await getMsToken(tid, cid, sec)
-  const res = await fetchWithTimeout(path.startsWith('http') ? path : `https://graph.microsoft.com/v1.0${path}`, {
-    headers: { Authorization: `Bearer ${token}`, ...headers },
-    timeoutMs: 60_000,
-  })
-  if (!res.ok) throw new Error(`Graph Ouihelp ${res.status} : ${(await res.text()).slice(0, 300)}`)
-  return res
-}
-
 /** Tous les groupes `ONELA - SG-DYN-*` du tenant Ouihelp (une seule requête paginée). */
 async function loadOuihelpDynamicGroups(): Promise<OuihelpGroup[]> {
   const prefix = `${ouihelpGroupName('SG-DYN-ONELA-X').slice(0, -1)}`
@@ -125,38 +116,11 @@ async function loadOuihelpDynamicGroups(): Promise<OuihelpGroup[]> {
   return out
 }
 
-/** Utilisateurs (membres transitifs) d'un groupe Ouihelp. */
-async function ouihelpGroupUsers(groupId: string): Promise<RawMember[]> {
-  let url: string | null =
-    `/groups/${encodeURIComponent(groupId)}/transitiveMembers/microsoft.graph.user` +
-    `?$select=displayName,mail,userPrincipalName,proxyAddresses&$count=true&$top=999`
-  const out: RawMember[] = []
-  while (url) {
-    const body = (await (await ouihelpGraph(url, { ConsistencyLevel: 'eventual' })).json()) as {
-      value: Record<string, unknown>[]
-      '@odata.nextLink'?: string
-    }
-    out.push(...body.value.map((r) => ({ ...memberFromGraph(r), kind: 'utilisateur' as const })))
-    url = body['@odata.nextLink'] ?? null
-  }
-  return out
-}
-
 async function ouihelpMembersCount(groupId: string): Promise<number> {
   const res = await ouihelpGraph(`/groups/${encodeURIComponent(groupId)}/transitiveMembers/microsoft.graph.user/$count`, {
     ConsistencyLevel: 'eventual',
   })
   return Number((await res.text()).trim())
-}
-
-/** Utilisateurs (membres transitifs) d'un groupe ONELA. */
-async function onelaGroupUsers(groupId: string): Promise<RawMember[]> {
-  const rows = await graphList<Record<string, unknown>>(
-    `/groups/${encodeURIComponent(groupId)}/transitiveMembers/microsoft.graph.user` +
-      `?$select=displayName,mail,userPrincipalName,proxyAddresses&$count=true&$top=999`,
-    { ConsistencyLevel: 'eventual' },
-  )
-  return rows.map((r) => ({ ...memberFromGraph(r), kind: 'utilisateur' as const }))
 }
 
 async function loadDynamicStates(lists: OnelaList[], warnings: string[]): Promise<Map<string, DynamicState>> {
@@ -205,8 +169,9 @@ async function loadDynamicStates(lists: OnelaList[], warnings: string[]): Promis
           if (mapping.onelaGroupId) {
             state.ouihelp.membersCount = await ouihelpMembersCount(state.ouihelp.found.id)
           } else {
-            state.ouihelp.members = await ouihelpGroupUsers(state.ouihelp.found.id)
-            state.ouihelp.membersCount = state.ouihelp.members.length
+            const users = await ouihelpGroupUsers(state.ouihelp.found.id)
+            state.ouihelp.members = users
+            state.ouihelp.membersCount = users.length
           }
         } catch (err) {
           state.ouihelp.error = errMsg(err)
@@ -559,14 +524,13 @@ async function addOnelaAliases(
   }
 }
 
-/** Recopie les membres résolus chez Google (idempotent : les membres déjà présents sont comptés à part). */
-async function copyMembersInto(
+/** Ajoute au groupe Google les membres résolus chez Google (idempotent : les membres déjà présents sont comptés à part). */
+async function addMembersInto(
   inv: Inventory,
-  list: OnelaList,
+  members: RawMember[],
   groupEmail: string,
   result: DistributionListActionResult,
 ): Promise<void> {
-  const members = await currentMembers(inv, list)
   const plan = planMemberCopy(members, inv.google, groupEmail, googleGroupDomain())
   for (const p of plan) if (p.action === 'skip') result.membersSkipped.push({ email: p.email, reason: p.reason })
   const toAdd = plan.filter((p): p is Extract<typeof p, { action: 'add' }> => p.action === 'add')
@@ -587,6 +551,26 @@ async function copyMembersInto(
       result.membersSkipped.push({ email: p.email, reason: errMsg(err) })
     }
   })
+}
+
+/**
+ * Membres à recopier : ceux des groupes Entra choisis, sinon ceux de la liste.
+ * Les groupes choisis donnent un instantané : le groupe Google ne suit pas leurs changements.
+ */
+async function copyMembersInto(
+  inv: Inventory,
+  list: OnelaList,
+  groupEmail: string,
+  result: DistributionListActionResult,
+  sourceGroups?: EntraGroupSource[],
+): Promise<void> {
+  if (sourceGroups?.length) {
+    const { members, names } = await loadSourceMembers(sourceGroups)
+    await addMembersInto(inv, members, groupEmail, result)
+    result.warnings.push(snapshotWarning(names))
+    return
+  }
+  await addMembersInto(inv, await currentMembers(inv, list), groupEmail, result)
   if (list.dynamic) {
     result.warnings.push(
       'Liste dynamique : les membres copiés sont un instantané. Le groupe Google ne suivra pas le filtre Exchange, ' +
@@ -601,6 +585,7 @@ export async function createGroupForList(params: {
   name: string
   description?: string
   copyMembers: boolean
+  sourceGroups?: EntraGroupSource[]
 }): Promise<{ list: OnelaList; result: DistributionListActionResult }> {
   const { inv, list } = await findList(params.listId)
   assertNotDynamicFed(inv, list)
@@ -639,7 +624,7 @@ export async function createGroupForList(params: {
   }
   if (params.copyMembers) {
     try {
-      await copyMembersInto(inv, list, groupEmail, result)
+      await copyMembersInto(inv, list, groupEmail, result, params.sourceGroups)
     } catch (err) {
       result.warnings.push(`Membres non recopiés (bouton « Copier les membres » pour réessayer) : ${errMsg(err)}`)
     }
@@ -676,6 +661,7 @@ export async function linkGroupToList(params: {
 export async function copyMembersToGroup(params: {
   listId: string
   groupEmail: string
+  sourceGroups?: EntraGroupSource[]
 }): Promise<{ list: OnelaList; result: DistributionListActionResult }> {
   const { inv, list } = await findList(params.listId)
   assertNotDynamicFed(inv, list)
@@ -684,7 +670,7 @@ export async function copyMembersToGroup(params: {
   if (!group) throw new NotFoundError(`Aucun groupe Google ${groupEmail}`)
   const result = emptyResult(group.email.toLowerCase())
   try {
-    await copyMembersInto(inv, list, group.email, result)
+    await copyMembersInto(inv, list, group.email, result, params.sourceGroups)
   } finally {
     await refreshGoogle().catch(() => undefined)
   }
@@ -700,4 +686,92 @@ export async function searchGoogleGroups(q: string): Promise<DistributionListGoo
     .map((g) => g.group)
     .filter((g): g is DistributionListGoogleGroup => !!g)
     .slice(0, 20)
+}
+
+// ── Groupes Entra (ONELA / Ouihelp) → groupe Google, hors liste de diffusion ──
+
+function snapshotWarning(names: string[]): string {
+  return (
+    `Membres copiés depuis ${names.join(', ')} : c'est un instantané. ` +
+    'Le groupe Google ne suivra pas les arrivées et départs de ces groupes.'
+  )
+}
+
+/** Membres d'un groupe Entra, avec le compte Google de chacun (aperçu avant création). */
+export async function getEntraGroupMembers(source: EntraGroupSource): Promise<EntraGroupMembersResponse> {
+  const inv = await getInventory()
+  try {
+    const members = await entraGroupUsers(source)
+    return {
+      members: members
+        .map((m) => ({ displayName: m.displayName, email: m.email, kind: m.kind, google: resolveMember(m, inv.google) }))
+        .sort((a, b) => a.displayName.localeCompare(b.displayName, 'fr')),
+      error: null,
+    }
+  } catch (err) {
+    return { members: [], error: errMsg(err) }
+  }
+}
+
+/**
+ * Crée un groupe Google (ou reprend un groupe existant) et y ajoute les membres
+ * des groupes Entra choisis. Les doublons entre groupes sont écartés.
+ */
+export async function entraGroupsToGoogle(
+  req: EntraToGoogleRequest & { sourceGroups: EntraGroupSource[] },
+): Promise<{ names: string[]; result: DistributionListActionResult }> {
+  const inv = await getInventory()
+  const groupEmail = req.groupEmail.trim().toLowerCase()
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(groupEmail)) throw new BadRequestError(`Adresse de groupe invalide : ${groupEmail}`)
+
+  // Lecture des membres d'abord : un groupe illisible ne doit pas laisser un groupe Google vide derrière lui
+  const { members, names } = await loadSourceMembers(req.sourceGroups)
+
+  let target = groupEmail
+  const result = emptyResult(groupEmail)
+  if (req.createGroup) {
+    if (!req.name?.trim()) throw new BadRequestError('Nom du groupe manquant')
+    const taken = inv.google.byAddress.get(groupEmail)
+    if (taken) {
+      throw new BadRequestError(
+        `${groupEmail} est déjà portée par ${taken.type === 'user' ? "l'utilisateur" : 'le groupe'} Google ${taken.email}. ` +
+          (taken.type === 'group' ? 'Choisissez « Ajouter à un groupe existant ».' : 'Choisissez une autre adresse.'),
+      )
+    }
+    await createGoogleGroup({
+      email: groupEmail,
+      name: req.name.trim(),
+      description: req.description?.trim() || `Membres repris de ${names.join(', ')}`.slice(0, 300),
+    })
+    result.created = true
+    try {
+      await withCreationRetry(() =>
+        updateGroupSettings(groupEmail, {
+          whoCanPostMessage: req.whoCanPost === 'tout-le-monde' ? 'ANYONE_CAN_POST' : 'ALL_IN_DOMAIN_CAN_POST',
+          messageModerationLevel: 'MODERATE_NONE',
+        }),
+      )
+    } catch (err) {
+      result.warnings.push(`Réglages d'envoi non appliqués : ${errMsg(err)}`)
+    }
+  } else {
+    const group = await getGoogleGroup(groupEmail)
+    if (!group) throw new NotFoundError(`Aucun groupe Google ${groupEmail}`)
+    target = group.email.toLowerCase()
+    result.groupEmail = target
+  }
+
+  try {
+    try {
+      await addMembersInto(inv, members, target, result)
+    } catch (err) {
+      if (!result.created) throw err
+      // Le groupe existe : l'ajout se relance avec « Ajouter à un groupe existant »
+      result.warnings.push(`Membres non ajoutés (relancer avec « Ajouter à un groupe existant ») : ${errMsg(err)}`)
+    }
+    result.warnings.push(snapshotWarning(names))
+  } finally {
+    await refreshGoogle().catch(() => undefined)
+  }
+  return { names, result }
 }

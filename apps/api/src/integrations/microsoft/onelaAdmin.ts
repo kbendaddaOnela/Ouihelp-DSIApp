@@ -69,6 +69,14 @@ export async function graphList<T>(path: string, extraHeaders?: Record<string, s
   return out
 }
 
+/** Une seule page d'une collection Graph (avec en-têtes, ex. ConsistencyLevel pour $search). */
+export async function graphPage<T>(
+  path: string,
+  extraHeaders?: Record<string, string>
+): Promise<{ value: T[]; '@odata.nextLink'?: string }> {
+  return (await graphFetch('GET', path, undefined, extraHeaders)) as { value: T[]; '@odata.nextLink'?: string }
+}
+
 export async function graphPatch(path: string, body: unknown): Promise<void> {
   await graphFetch('PATCH', path, body)
 }

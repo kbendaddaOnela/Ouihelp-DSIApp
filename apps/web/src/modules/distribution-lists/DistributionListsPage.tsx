@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import {
   ListTree,
   Info,
@@ -9,40 +9,34 @@ import {
   Plus,
   Link2,
   UserPlus,
-  X,
   Loader2,
   History,
   AlertTriangle,
-  CheckCircle2,
 } from 'lucide-react'
 import type {
   DistributionListSummary,
   DistributionListFeed,
   DistributionListGoogleStatus,
-  DistributionListActionResult,
   DistributionListGoogleGroup,
   DistributionListDynamicGroup,
   DistributionListMembersResponse,
+  EntraGroupSummary,
 } from '@dsi-app/shared'
 import { usePermission } from '@/hooks/usePermission'
 import { Spinner } from '@/components/ui/spinner'
 import { useConfirm } from '@/components/ui/ConfirmDialog'
 import { fmtDateTime } from '@/lib/format'
+import { ActionResult, ErrorBox, GoogleGroupPicker, Modal, btnCls, inputCls } from './ui'
+import { EntraGroupPicker, EntraToGoogleSection, SelectionSummary } from './EntraGroups'
 import {
   useDistributionLists,
   useRefreshDistributionLists,
   useDistributionListMembers,
-  useGoogleGroupSearch,
   useDistributionHistory,
   useCreateDistributionGroup,
   useLinkDistributionGroup,
   useCopyDistributionMembers,
 } from './hooks'
-
-const inputCls =
-  'w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500'
-const btnCls =
-  'inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50'
 
 const FEED_LABELS: Record<DistributionListFeed, { label: string; cls: string }> = {
   'groupe-dynamique': { label: 'Groupe dynamique', cls: 'bg-indigo-50 text-indigo-700' },
@@ -71,67 +65,42 @@ function Pill({ cls, children }: { cls: string; children: ReactNode }) {
   return <span className={`whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] font-medium ${cls}`}>{children}</span>
 }
 
-function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+// ── Source des membres : la liste, ou des groupes Entra choisis ─────────────
+type MemberSource = 'liste' | 'groupes'
+
+function MemberSourceChooser({
+  source,
+  onSource,
+  groups,
+  onGroups,
+}: {
+  source: MemberSource
+  onSource: (s: MemberSource) => void
+  groups: EntraGroupSummary[]
+  onGroups: (g: EntraGroupSummary[]) => void
+}) {
   return (
-    <div className="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-black/30 p-4 pt-16" onMouseDown={onClose}>
-      <div className="w-full max-w-lg rounded-lg bg-white shadow-xl" onMouseDown={(e) => e.stopPropagation()}>
-        <div className="flex items-center justify-between border-b border-gray-100 px-4 py-3">
-          <h2 className="text-sm font-semibold text-gray-900">{title}</h2>
-          <button onClick={onClose} className="rounded p-1 text-gray-400 hover:bg-gray-100">
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-        <div className="space-y-3 p-4 text-sm">{children}</div>
+    <div className="space-y-2">
+      <div className="flex flex-wrap gap-4 text-xs text-gray-700">
+        <label className="flex items-center gap-1.5">
+          <input type="radio" checked={source === 'liste'} onChange={() => onSource('liste')} /> Membres de la liste ONELA
+        </label>
+        <label className="flex items-center gap-1.5">
+          <input type="radio" checked={source === 'groupes'} onChange={() => onSource('groupes')} /> Membres de groupes ONELA /
+          Ouihelp choisis
+        </label>
       </div>
+      {source === 'groupes' && (
+        <>
+          <EntraGroupPicker selected={groups} onChange={onGroups} />
+          <SelectionSummary groups={groups} />
+        </>
+      )}
     </div>
   )
 }
 
-// ── Compte rendu d'une action ────────────────────────────────────────────────
-function ActionResult({ result }: { result: DistributionListActionResult }) {
-  const touchedMembers = result.membersAdded + result.membersAlreadyPresent + result.membersSkipped.length > 0
-  return (
-    <div className="space-y-2 rounded-md border border-green-200 bg-green-50/50 p-3 text-xs text-gray-700">
-      <p className="flex items-center gap-1.5 font-medium text-green-800">
-        <CheckCircle2 className="h-4 w-4" />
-        {result.created ? 'Groupe créé' : 'Terminé'} : <span className="font-mono">{result.groupEmail}</span>
-      </p>
-      {(result.aliasesAdded.length > 0 || result.aliasesAlreadyPresent.length > 0) && (
-        <p>
-          Alias ajoutés : {result.aliasesAdded.length ? <span className="font-mono">{result.aliasesAdded.join(', ')}</span> : 'aucun'}
-          {result.aliasesAlreadyPresent.length > 0 && (
-            <span className="text-gray-500"> · déjà présents : {result.aliasesAlreadyPresent.join(', ')}</span>
-          )}
-        </p>
-      )}
-      {touchedMembers && (
-        <p>
-          Membres : {result.membersAdded} ajouté(s), {result.membersAlreadyPresent} déjà présent(s),{' '}
-          {result.membersSkipped.length} non ajouté(s)
-        </p>
-      )}
-      {result.membersSkipped.length > 0 && (
-        <ul className="max-h-40 overflow-y-auto rounded border border-orange-200 bg-white px-2 py-1">
-          {result.membersSkipped.map((s) => (
-            <li key={s.email} className="py-0.5">
-              <span className="font-mono">{s.email}</span> <span className="text-orange-700">— {s.reason}</span>
-            </li>
-          ))}
-        </ul>
-      )}
-      {result.warnings.map((w) => (
-        <p key={w} className="flex gap-1.5 text-orange-700">
-          <AlertTriangle className="h-3.5 w-3.5 shrink-0" /> {w}
-        </p>
-      ))}
-    </div>
-  )
-}
-
-function ErrorBox({ error }: { error: unknown }) {
-  if (!error) return null
-  return <p className="whitespace-pre-line rounded-md border border-red-200 bg-red-50 p-2 text-xs text-red-700">{(error as Error).message}</p>
-}
+const toSources = (groups: EntraGroupSummary[]) => groups.map((g) => ({ tenant: g.tenant, id: g.id }))
 
 // ── Création d'un groupe Google ──────────────────────────────────────────────
 function CreateDialog({ list, googleDomain, onClose }: { list: DistributionListSummary; googleDomain: string; onClose: () => void }) {
@@ -141,10 +110,13 @@ function CreateDialog({ list, googleDomain, onClose }: { list: DistributionListS
   const [name, setName] = useState(list.displayName)
   const [description, setDescription] = useState('')
   const [copyMembers, setCopyMembers] = useState(list.feed !== 'dynamique' && list.feed !== 'vide')
+  const [source, setSource] = useState<MemberSource>('liste')
+  const [groups, setGroups] = useState<EntraGroupSummary[]>([])
   const aliases = list.onelaAddresses.filter((a) => a !== groupEmail.trim().toLowerCase())
+  const fromGroups = copyMembers && source === 'groupes'
 
   return (
-    <Modal title={`Créer le groupe Google de « ${list.displayName} »`} onClose={onClose}>
+    <Modal title={`Créer le groupe Google de « ${list.displayName} »`} onClose={onClose} wide={fromGroups}>
       {create.data ? (
         <>
           <ActionResult result={create.data} />
@@ -188,23 +160,31 @@ function CreateDialog({ list, googleDomain, onClose }: { list: DistributionListS
           <label className="flex items-start gap-2 text-xs text-gray-700">
             <input type="checkbox" className="mt-0.5" checked={copyMembers} onChange={(e) => setCopyMembers(e.target.checked)} />
             <span>
-              Recopier les membres trouvés chez Google
-              {list.feed === 'dynamique' && (
+              Ajouter des membres (ceux qui ont un compte Google)
+              {list.feed === 'dynamique' && source === 'liste' && (
                 <span className="block text-orange-700">
                   Liste dynamique : seul l’instantané des membres actuels est copié, le groupe ne suivra pas le filtre.
                 </span>
               )}
             </span>
           </label>
+          {copyMembers && <MemberSourceChooser source={source} onSource={setSource} groups={groups} onGroups={setGroups} />}
           <ErrorBox error={create.error} />
           <div className="flex justify-end gap-2">
             <button onClick={onClose} className="rounded-md px-3 py-1.5 text-sm text-gray-600 hover:bg-gray-100">
               Annuler
             </button>
             <button
-              disabled={create.isPending || !groupEmail.trim() || !name.trim()}
+              disabled={create.isPending || !groupEmail.trim() || !name.trim() || (fromGroups && groups.length === 0)}
               onClick={() =>
-                create.mutate({ listId: list.id, groupEmail: groupEmail.trim(), name: name.trim(), description, copyMembers })
+                create.mutate({
+                  listId: list.id,
+                  groupEmail: groupEmail.trim(),
+                  name: name.trim(),
+                  description,
+                  copyMembers,
+                  sourceGroups: fromGroups ? toSources(groups) : undefined,
+                })
               }
               className="inline-flex items-center gap-1.5 rounded-md bg-primary-600 px-3 py-1.5 text-sm text-white hover:bg-primary-700 disabled:opacity-50"
             >
@@ -218,39 +198,6 @@ function CreateDialog({ list, googleDomain, onClose }: { list: DistributionListS
 }
 
 // ── Association à un groupe existant (pose des alias) ───────────────────────
-function GoogleGroupPicker({ onSelect }: { onSelect: (g: DistributionListGoogleGroup) => void }) {
-  const [input, setInput] = useState('')
-  const [debounced, setDebounced] = useState('')
-  useEffect(() => {
-    const t = setTimeout(() => setDebounced(input.trim()), 300)
-    return () => clearTimeout(t)
-  }, [input])
-  const { data, isFetching } = useGoogleGroupSearch(debounced)
-  return (
-    <div>
-      <div className="relative">
-        <input className={inputCls} placeholder="Chercher un groupe Google (nom ou adresse)…" value={input} onChange={(e) => setInput(e.target.value)} />
-        {isFetching && <Loader2 className="absolute right-2 top-2.5 h-4 w-4 animate-spin text-gray-400" />}
-      </div>
-      {debounced.length >= 2 && data && (
-        <ul className="mt-1 max-h-48 divide-y divide-gray-100 overflow-y-auto rounded-md border border-gray-200">
-          {data.groups.length === 0 ? (
-            <li className="px-3 py-2 text-xs text-gray-400">Aucun groupe</li>
-          ) : (
-            data.groups.map((g) => (
-              <li key={g.email}>
-                <button type="button" onClick={() => onSelect(g)} className="block w-full px-3 py-1.5 text-left text-xs hover:bg-primary-50">
-                  <span className="font-medium text-gray-800">{g.name}</span> <span className="font-mono text-gray-500">{g.email}</span>
-                </button>
-              </li>
-            ))
-          )}
-        </ul>
-      )}
-    </div>
-  )
-}
-
 function LinkDialog({ list, onClose }: { list: DistributionListSummary; onClose: () => void }) {
   const link = useLinkDistributionGroup()
   const [group, setGroup] = useState<DistributionListGoogleGroup | null>(list.google.group)
@@ -320,16 +267,20 @@ function LinkDialog({ list, onClose }: { list: DistributionListSummary; onClose:
 function CopyMembersDialog({ list, onClose }: { list: DistributionListSummary; onClose: () => void }) {
   const copy = useCopyDistributionMembers()
   const group = list.google.group!
+  const [source, setSource] = useState<MemberSource>('liste')
+  const [groups, setGroups] = useState<EntraGroupSummary[]>([])
+  const fromGroups = source === 'groupes'
   return (
-    <Modal title={`Copier les membres de « ${list.displayName} »`} onClose={onClose}>
+    <Modal title={`Ajouter des membres au groupe de « ${list.displayName} »`} onClose={onClose} wide={fromGroups}>
       {copy.data ? (
         <ActionResult result={copy.data} />
       ) : (
         <>
+          <MemberSourceChooser source={source} onSource={setSource} groups={groups} onGroups={setGroups} />
           <p className="text-xs text-gray-600">
-            Les membres de la liste ONELA retrouvés chez Google sont ajoutés au groupe <span className="font-mono">{group.email}</span>.
-            Les membres déjà présents restent tels quels, rien n’est retiré.
-            {list.feed === 'dynamique' && (
+            Les membres retrouvés chez Google sont ajoutés au groupe <span className="font-mono">{group.email}</span>. Les membres
+            déjà présents restent tels quels, rien n’est retiré.
+            {list.feed === 'dynamique' && !fromGroups && (
               <span className="mt-1 block text-orange-700">
                 Liste dynamique : c’est un instantané, le groupe Google ne suivra pas le filtre Exchange.
               </span>
@@ -344,8 +295,10 @@ function CopyMembersDialog({ list, onClose }: { list: DistributionListSummary; o
         </button>
         {!copy.data && (
           <button
-            disabled={copy.isPending}
-            onClick={() => copy.mutate({ listId: list.id, groupEmail: group.email })}
+            disabled={copy.isPending || (fromGroups && groups.length === 0)}
+            onClick={() =>
+              copy.mutate({ listId: list.id, groupEmail: group.email, sourceGroups: fromGroups ? toSources(groups) : undefined })
+            }
             className="inline-flex items-center gap-1.5 rounded-md bg-primary-600 px-3 py-1.5 text-sm text-white hover:bg-primary-700 disabled:opacity-50"
           >
             {copy.isPending && <Loader2 className="h-4 w-4 animate-spin" />} Copier les membres
@@ -863,6 +816,8 @@ export default function DistributionListsPage() {
           </table>
         </div>
       )}
+
+      {data && <EntraToGoogleSection googleDomain={data.googleDomain} canWrite={canWrite} />}
 
       <HistoryList />
 
