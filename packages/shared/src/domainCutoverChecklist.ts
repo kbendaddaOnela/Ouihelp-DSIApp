@@ -435,12 +435,13 @@ export function evaluateChecklistAuto(
 export function planChecklistAutoUpdates(
   states: ReadonlyArray<{ itemId: string; done: boolean; doneBy: string | null }>,
   inv: DomainCutoverInventory | undefined,
-  cov: DomainCoverage | undefined
+  cov: DomainCoverage | undefined,
+  only: ReadonlySet<ChecklistAutoCheck> = CHECKLIST_AUTO_TICKS
 ): Array<{ itemId: string; done: boolean }> {
   const byId = new Map(states.map((s) => [s.itemId, s]))
   const updates: Array<{ itemId: string; done: boolean }> = []
   for (const item of DOMAIN_CUTOVER_CHECKLIST.flatMap((p) => p.items)) {
-    if (!item.auto || !CHECKLIST_AUTO_TICKS.has(item.auto)) continue
+    if (!item.auto || !CHECKLIST_AUTO_TICKS.has(item.auto) || !only.has(item.auto)) continue
     const result = evaluateChecklistAuto(item.auto, inv, cov)
     if (!result) continue
     const cur = byId.get(item.id)
@@ -448,4 +449,26 @@ export function planChecklistAutoUpdates(
     else if (!result.ok && cur?.done && cur.doneBy === CHECKLIST_AUTO_BY) updates.push({ itemId: item.id, done: false })
   }
   return updates
+}
+
+/**
+ * Vérifications légères, faites à chaque ouverture de la check-list (deux lectures Graph) : sans
+ * elles, une étape faite dans la console (synchro coupée, sous-domaine retiré) ne se cochait
+ * qu'au prochain inventaire complet lancé à la main.
+ */
+export const CHECKLIST_QUICK_CHECKS: ReadonlySet<ChecklistAutoCheck> = new Set<ChecklistAutoCheck>([
+  'sync-off',
+  'no-subdomain',
+  'domain-removed',
+])
+
+export type ChecklistQuickState = Pick<DomainCutoverInventory, 'sync' | 'subdomains' | 'domainPresent'>
+
+/** Coches automatiques déduites de l'état léger : seules les étapes de CHECKLIST_QUICK_CHECKS. */
+export function planChecklistQuickUpdates(
+  states: ReadonlyArray<{ itemId: string; done: boolean; doneBy: string | null }>,
+  quick: ChecklistQuickState
+): Array<{ itemId: string; done: boolean }> {
+  // Ces trois vérifications ne lisent que sync, subdomains et domainPresent
+  return planChecklistAutoUpdates(states, quick as DomainCutoverInventory, undefined, CHECKLIST_QUICK_CHECKS)
 }

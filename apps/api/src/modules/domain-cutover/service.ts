@@ -12,6 +12,7 @@
 import { randomUUID } from 'crypto'
 import { and, desc, eq, sql } from 'drizzle-orm'
 import type {
+  ChecklistQuickState,
   DomainCutoverInventory,
   DomainCutoverRunKind,
   DomainCutoverRunRecord,
@@ -121,6 +122,17 @@ const recipientConcerned = (r: ExoRecipient) =>
   domainSipAddressesOf(r, CUTOVER_DOMAIN).length > 0
 
 // ── Inventaire / vérification ────────────────────────────────────────────────
+
+/** État léger pour la coche automatique à l'ouverture de la check-list : synchro et domaines seulement. */
+export async function getQuickState(): Promise<ChecklistQuickState> {
+  const [org, domains] = await Promise.all([loadOrg(), graphList<{ id: string }>('/domains?$select=id')])
+  const ids = domains.map((d) => d.id.toLowerCase())
+  return {
+    sync: { enabled: org.onPremisesSyncEnabled === true, lastSyncAt: org.onPremisesLastSyncDateTime },
+    subdomains: ids.filter((d) => d.endsWith(`.${CUTOVER_DOMAIN}`)),
+    domainPresent: ids.includes(CUTOVER_DOMAIN),
+  }
+}
 
 export async function getInventory(): Promise<DomainCutoverInventory> {
   const org = await loadOrg()

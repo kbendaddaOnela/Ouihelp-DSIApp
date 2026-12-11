@@ -220,3 +220,20 @@ test('renommage : les adresses SIP @onela.com sont retirées, les autres gardée
   assert.ok(sipOnly?.exec?.kind === 'exchange')
   assert.deepEqual((sipOnly.exec.params as { EmailAddresses: string[] }).EmailAddresses, ['SMTP:a@onela.fr'])
 })
+
+test('check-list : la vérification rapide ne touche que synchro, sous-domaines et retrait du domaine', async () => {
+  const { planChecklistQuickUpdates, CHECKLIST_AUTO_BY } = await import('@dsi-app/shared')
+  const quick = { sync: { enabled: false, lastSyncAt: null }, subdomains: [], domainPresent: true }
+  const ticks = planChecklistQuickUpdates([], quick).map((u) => u.itemId).sort()
+  assert.deepEqual(ticks, ['prep-subdomain', 'prep-sync'])
+  // Une coche auto de l'inventaire complet n'est pas retirée par la vérification rapide
+  const states = [{ itemId: 'domain-inventory', done: true, doneBy: CHECKLIST_AUTO_BY }]
+  assert.ok(!planChecklistQuickUpdates(states, quick).some((u) => u.itemId === 'domain-inventory'))
+  // Synchro réactivée : la coche auto est retirée, une coche manuelle reste
+  const back = { ...quick, sync: { enabled: true, lastSyncAt: null } }
+  const syncOf = (u: Array<{ itemId: string; done: boolean }>) => u.filter((x) => x.itemId === 'prep-sync')
+  assert.deepEqual(syncOf(planChecklistQuickUpdates([{ itemId: 'prep-sync', done: true, doneBy: CHECKLIST_AUTO_BY }], back)), [
+    { itemId: 'prep-sync', done: false },
+  ])
+  assert.deepEqual(syncOf(planChecklistQuickUpdates([{ itemId: 'prep-sync', done: true, doneBy: 'khalid' }], back)), [])
+})

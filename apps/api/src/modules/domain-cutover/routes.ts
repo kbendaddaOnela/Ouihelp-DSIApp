@@ -10,7 +10,7 @@ import { authMiddleware } from '../../middleware/auth'
 import { loadUserRole, requirePermission } from '../../middleware/rbac'
 import type { RbacVariables } from '../../middleware/rbac'
 import { computeCoverage } from './coverage'
-import { applyAutoChecks, getChecklist, updateChecklistItem } from './checklist'
+import { applyAutoChecks, applyQuickAutoChecks, getChecklist, updateChecklistItem } from './checklist'
 import { CUTOVER_DOMAIN, CutoverError, getInventory, getRun, listRuns, removeDomain, startRun } from './service'
 
 export const domainCutoverRouter = new Hono<{ Variables: RbacVariables }>()
@@ -79,7 +79,10 @@ domainCutoverRouter.post('/remove-domain', requirePermission('domain-cutover:exe
 
 // ── Check-list de bascule (état partagé par l'équipe) ──
 
-domainCutoverRouter.get('/checklist', requirePermission('migration:read'), async (c) => c.json({ items: await getChecklist() }))
+domainCutoverRouter.get('/checklist', requirePermission('migration:read'), async (c) => {
+  await applyQuickAutoChecks()
+  return c.json({ items: await getChecklist() })
+})
 
 domainCutoverRouter.put('/checklist/:itemId', requirePermission('migration:write'), async (c) => {
   const itemId = c.req.param('itemId')

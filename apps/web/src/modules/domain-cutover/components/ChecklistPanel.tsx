@@ -162,7 +162,8 @@ export function ChecklistPanel({
       </div>
       <p className="mt-2 text-xs text-gray-500">
         Toutes les étapes, dans l’ordre, avec l’outil où elles se font. Cochées pour toute l’équipe. Les étapes marquées
-        « auto » se cochent seules quand un inventaire ou un contrôle le prouve, et se décochent si ce n’est plus vrai
+        « auto » se cochent seules quand un inventaire ou un contrôle le prouve (synchro, sous-domaines et retrait du
+        domaine sont aussi vérifiés à l’ouverture de la page), et se décochent si ce n’est plus vrai
         (une coche faite à la main n’est jamais retirée). Les indications vert / orange viennent du dernier inventaire
         ou contrôle lancé sur cette page.
       </p>
