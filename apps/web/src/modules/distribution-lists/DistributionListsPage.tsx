@@ -492,6 +492,14 @@ function DynamicGroupChecks({ dyn }: { dyn: DistributionListDynamicGroup }) {
 }
 
 // ── Ligne de l'inventaire ────────────────────────────────────────────────────
+/** Adresses @onela.com de la liste que le groupe Google retenu ne porte pas encore. */
+function missingAddresses(list: DistributionListSummary): string[] {
+  const g = list.google.group
+  if (!g) return list.onelaAddresses
+  const carried = new Set([g.email, ...g.aliases])
+  return list.onelaAddresses.filter((a) => !carried.has(a))
+}
+
 type Dialog = { kind: 'create' | 'link' | 'copy'; list: DistributionListSummary }
 
 function ListRow({
@@ -547,6 +555,11 @@ function ListRow({
               <span className="font-mono text-gray-700">{list.google.group.email}</span>
               {list.google.matchedBy && list.google.status !== 'migree' && (
                 <span className="block text-gray-400">candidat : {MATCHED_BY[list.google.matchedBy]}</span>
+              )}
+              {list.google.status === 'sans-alias' && missingAddresses(list).length > 0 && (
+                <span className="block text-orange-700">
+                  manque : <span className="font-mono">{missingAddresses(list).join(', ')}</span>
+                </span>
               )}
             </div>
           )}
