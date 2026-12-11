@@ -12,7 +12,10 @@
 // L'inventaire est gardé en mémoire 10 min (bouton « Actualiser » pour forcer).
 // Après une action, seul l'annuaire Google est relu.
 
-import { graphList, invokeExchange } from '../../integrations/microsoft/onelaAdmin'
+import { GraphError, graphGet, graphList, invokeExchange } from '../../integrations/microsoft/onelaAdmin'
+import { getMsToken, ouihelpCreds } from '../../integrations/microsoft/auth'
+import { fetchWithTimeout } from '../../lib/httpClient'
+import { DL_DYNAMIC_GROUPS, mappingFor, ouihelpGroupName, type DynamicGroupMapping } from './dynamicGroups'
 import {
   addGroupAlias,
   addGroupMember,
@@ -27,6 +30,7 @@ import {
 import { mapLimit } from '../../lib/mapLimit'
 import type {
   DistributionListActionResult,
+  DistributionListDynamicGroup,
   DistributionListGoogleGroup,
   DistributionListMembersResponse,
   DistributionListsResponse,
@@ -34,7 +38,10 @@ import type {
 } from '@dsi-app/shared'
 import {
   buildGoogleIndex,
+  compareMembers,
   feedOf,
+  findByGroupName,
+  googleGroupForOuihelp,
   matchList,
   memberFromExchange,
   memberFromGraph,
@@ -66,7 +73,118 @@ interface OnelaData {
   /** Membres des listes statiques (null = lecture en échec) */
   members: Map<string, RawMember[] | null>
   membersErrors: Map<string, string>
+  /** Groupe dynamique de chaque liste de la table DSI (clé : id de la liste) */
+  dynamic: Map<string, DynamicState>
   warnings: string[]
+}
+
+interface OuihelpGroup {
+  id: string
+  displayName: string
+  mail: string | null
+  membershipRule: string | null
+}
+
+interface DynamicState {
+  mapping: DynamicGroupMapping
+  onela: { found: boolean; membershipRule: string | null; members: RawMember[] | null; error: string | null }
+  ouihelp: { expectedName: string; found: OuihelpGroup | null; membersCount: number | null; error: string | null }
+}
+
+// ── Groupes dynamiques : ONELA (source) et Ouihelp (cible) ──────────────────
+
+async function ouihelpGraph(path: string, headers: Record<string, string> = {}): Promise<Response> {
+  const { tid, cid, sec } = ouihelpCreds()
+  const token = await getMsToken(tid, cid, sec)
+  const res = await fetchWithTimeout(path.startsWith('http') ? path : `https://graph.microsoft.com/v1.0${path}`, {
+    headers: { Authorization: `Bearer ${token}`, ...headers },
+    timeoutMs: 60_000,
+  })
+  if (!res.ok) throw new Error(`Graph Ouihelp ${res.status} : ${(await res.text()).slice(0, 300)}`)
+  return res
+}
+
+/** Tous les groupes `ONELA - SG-DYN-*` du tenant Ouihelp (une seule requête paginée). */
+async function loadOuihelpDynamicGroups(): Promise<OuihelpGroup[]> {
+  const prefix = `${ouihelpGroupName('SG-DYN-ONELA-X').slice(0, -1)}`
+  const filter = encodeURIComponent(`startswith(displayName,'${prefix.replace(/'/g, "''")}')`)
+  let url: string | null = `/groups?$filter=${filter}&$select=id,displayName,mail,membershipRule&$top=999`
+  const out: OuihelpGroup[] = []
+  while (url) {
+    const body = (await (await ouihelpGraph(url)).json()) as { value: OuihelpGroup[]; '@odata.nextLink'?: string }
+    out.push(...body.value.map((g) => ({ ...g, mail: g.mail ?? null, membershipRule: g.membershipRule ?? null })))
+    url = body['@odata.nextLink'] ?? null
+  }
+  return out
+}
+
+async function ouihelpMembersCount(groupId: string): Promise<number> {
+  const res = await ouihelpGraph(`/groups/${encodeURIComponent(groupId)}/transitiveMembers/microsoft.graph.user/$count`, {
+    ConsistencyLevel: 'eventual',
+  })
+  return Number((await res.text()).trim())
+}
+
+/** Utilisateurs (membres transitifs) d'un groupe ONELA. */
+async function onelaGroupUsers(groupId: string): Promise<RawMember[]> {
+  const rows = await graphList<Record<string, unknown>>(
+    `/groups/${encodeURIComponent(groupId)}/transitiveMembers/microsoft.graph.user` +
+      `?$select=displayName,mail,userPrincipalName,proxyAddresses&$count=true&$top=999`,
+    { ConsistencyLevel: 'eventual' },
+  )
+  return rows.map((r) => ({ ...memberFromGraph(r), kind: 'utilisateur' as const }))
+}
+
+async function loadDynamicStates(lists: OnelaList[], warnings: string[]): Promise<Map<string, DynamicState>> {
+  const out = new Map<string, DynamicState>()
+  const mapped = lists
+    .map((l) => ({ list: l, mapping: mappingFor(l) }))
+    .filter((x): x is { list: OnelaList; mapping: DynamicGroupMapping } => !!x.mapping)
+
+  const seen = new Set(mapped.map((x) => x.mapping))
+  const orphans = DL_DYNAMIC_GROUPS.filter((m) => !seen.has(m))
+  if (orphans.length > 0) {
+    warnings.push(`Listes de la table DSI introuvables dans Exchange ONELA : ${orphans.map((m) => m.listEmail).join(', ')}`)
+  }
+
+  let ouihelpGroups: OuihelpGroup[] | null = null
+  let ouihelpError: string | null = null
+  try {
+    ouihelpGroups = await loadOuihelpDynamicGroups()
+  } catch (err) {
+    ouihelpError = errMsg(err)
+    warnings.push(`Groupes dynamiques Ouihelp non lus : ${ouihelpError}`)
+  }
+
+  await mapLimit(mapped, GRAPH_CONCURRENCY, async ({ list, mapping }) => {
+    const state: DynamicState = {
+      mapping,
+      onela: { found: false, membershipRule: null, members: null, error: null },
+      ouihelp: { expectedName: ouihelpGroupName(mapping.onelaGroupName), found: null, membersCount: null, error: ouihelpError },
+    }
+    try {
+      const g = await graphGet<{ membershipRule?: string | null }>(
+        `/groups/${encodeURIComponent(mapping.onelaGroupId)}?$select=id,displayName,membershipRule`,
+      )
+      state.onela.found = true
+      state.onela.membershipRule = g.membershipRule ?? null
+      state.onela.members = await onelaGroupUsers(mapping.onelaGroupId)
+    } catch (err) {
+      state.onela.error = err instanceof GraphError && err.status === 404 ? 'Groupe introuvable sur ONELA' : errMsg(err)
+    }
+    if (ouihelpGroups) {
+      state.ouihelp.found = findByGroupName(ouihelpGroups, state.ouihelp.expectedName)
+      if (state.ouihelp.found) {
+        try {
+          state.ouihelp.membersCount = await ouihelpMembersCount(state.ouihelp.found.id)
+        } catch (err) {
+          state.ouihelp.error = errMsg(err)
+        }
+      }
+    }
+    out.set(list.id, state)
+  })
+  return out
 }
 
 async function loadStaticMembers(list: OnelaList): Promise<RawMember[]> {
@@ -113,7 +231,8 @@ async function loadOnelaData(): Promise<OnelaData> {
     },
   )
   if (membersErrors.size > 0) warnings.push(`Membres non lus pour ${membersErrors.size} liste(s) (détail sur la ligne).`)
-  return { lists: mailLists, members, membersErrors, warnings }
+  const dynamic = await loadDynamicStates(mailLists, warnings)
+  return { lists: mailLists, members, membersErrors, dynamic, warnings }
 }
 
 async function loadGoogleIndex(): Promise<GoogleIndex> {
@@ -153,15 +272,48 @@ async function refreshGoogle(): Promise<void> {
   if (cached) cached = { ...cached, google }
 }
 
+/** Groupe Google cible d'une liste alimentée par un groupe dynamique (synchro SCIM du groupe Ouihelp). */
+function dynamicTarget(inv: Inventory, list: OnelaList) {
+  const dyn = inv.onela.dynamic.get(list.id)
+  if (!dyn?.ouihelp.found) return null
+  return googleGroupForOuihelp(dyn.ouihelp.found, inv.google)
+}
+
+function dynamicBlock(inv: Inventory, list: OnelaList, members: RawMember[] | null): DistributionListDynamicGroup | null {
+  const dyn = inv.onela.dynamic.get(list.id)
+  if (!dyn) return null
+  const target = dynamicTarget(inv, list)
+  const cmp = dyn.onela.members && members ? compareMembers(dyn.onela.members, members) : null
+  return {
+    onela: {
+      id: dyn.mapping.onelaGroupId,
+      name: dyn.mapping.onelaGroupName,
+      found: dyn.onela.found,
+      membershipRule: dyn.onela.membershipRule,
+      membersCount: dyn.onela.members?.length ?? null,
+      error: dyn.onela.error,
+    },
+    comparison: cmp ? { both: cmp.both, onlyInGroup: cmp.onlyInGroup.length, onlyInList: cmp.onlyInList.length } : null,
+    ouihelp: {
+      expectedName: dyn.ouihelp.expectedName,
+      found: dyn.ouihelp.found,
+      membersCount: dyn.ouihelp.membersCount,
+      error: dyn.ouihelp.error,
+    },
+    google: target?.entry.group ? { ...target.entry.group, matchedBy: target.matchedBy } : null,
+  }
+}
+
 function summarize(inv: Inventory, list: OnelaList): DistributionListSummary {
   const members = list.dynamic ? null : (inv.onela.members.get(list.id) ?? null)
+  const hasDyn = inv.onela.dynamic.has(list.id)
   return {
     id: list.id,
     displayName: list.displayName,
     primarySmtpAddress: list.primarySmtpAddress,
     onelaAddresses: list.onelaAddresses,
     recipientType: list.recipientType,
-    feed: feedOf(list, members),
+    feed: feedOf(list, members, hasDyn),
     directMembersCount: members ? members.filter((m) => m.kind !== 'groupe').length : null,
     nestedGroups: members ? members.filter((m) => m.kind === 'groupe').map((m) => m.displayName) : [],
     recipientFilter: list.recipientFilter,
@@ -169,7 +321,8 @@ function summarize(inv: Inventory, list: OnelaList): DistributionListSummary {
     hiddenFromAddressLists: list.hiddenFromAddressLists,
     managedBy: list.managedBy,
     membersError: inv.onela.membersErrors.get(list.id) ?? null,
-    google: matchList(list, inv.google),
+    dynamicGroup: dynamicBlock(inv, list, members),
+    google: matchList(list, inv.google, dynamicTarget(inv, list)?.entry ?? null),
   }
 }
 
@@ -214,9 +367,20 @@ export async function getListMembers(listId: string): Promise<DistributionListMe
   try {
     members = await currentMembers(inv, list)
   } catch (err) {
-    return { listId, members: [], dynamicSnapshot: list.dynamic, googleMembers: null, error: errMsg(err) }
+    return { listId, members: [], dynamicSnapshot: list.dynamic, googleMembers: null, comparison: null, error: errMsg(err) }
   }
-  const match = matchList(list, inv.google)
+  const match = matchList(list, inv.google, dynamicTarget(inv, list)?.entry ?? null)
+  const dyn = inv.onela.dynamic.get(list.id)
+  let comparison: DistributionListMembersResponse['comparison'] = null
+  if (dyn) {
+    const ref = (m: RawMember) => ({ displayName: m.displayName, email: m.email })
+    if (dyn.onela.members) {
+      const cmp = compareMembers(dyn.onela.members, members)
+      comparison = { both: cmp.both, onlyInGroup: cmp.onlyInGroup.map(ref), onlyInList: cmp.onlyInList.map(ref), error: null }
+    } else {
+      comparison = { both: 0, onlyInGroup: [], onlyInList: [], error: dyn.onela.error ?? 'Membres du groupe dynamique non lus' }
+    }
+  }
   let googleMembers: string[] | null = null
   if (match.group) {
     try {
@@ -230,6 +394,7 @@ export async function getListMembers(listId: string): Promise<DistributionListMe
     members: members.map((m) => ({ displayName: m.displayName, email: m.email, kind: m.kind, google: resolveMember(m, inv.google) })),
     dynamicSnapshot: list.dynamic,
     googleMembers,
+    comparison,
     error: null,
   }
 }
@@ -248,6 +413,30 @@ async function withCreationRetry<T>(fn: () => Promise<T>): Promise<T> {
       await sleep(2000 * (attempt + 1))
     }
   }
+}
+
+/** « Qui peut écrire » et visibilité dans l'annuaire, calqués sur la liste Exchange. */
+function sendSettingsOf(list: OnelaList): Partial<GroupSettings> {
+  return {
+    whoCanPostMessage: list.acceptsExternalSenders ? 'ANYONE_CAN_POST' : 'ALL_IN_DOMAIN_CAN_POST',
+    messageModerationLevel: 'MODERATE_NONE',
+    includeInGlobalAddressList: list.hiddenFromAddressLists ? 'false' : 'true',
+  }
+}
+
+/**
+ * Une liste alimentée par un groupe dynamique se migre sur le groupe Google issu
+ * de la synchro SCIM du groupe Ouihelp : pas de groupe créé à la main (doublon),
+ * pas de membres recopiés (la synchro gère les membres).
+ */
+function assertNotDynamicFed(inv: Inventory, list: OnelaList): void {
+  const dyn = inv.onela.dynamic.get(list.id)
+  if (!dyn) return
+  throw new BadRequestError(
+    `${list.primarySmtpAddress} est alimentée par le groupe dynamique ${dyn.mapping.onelaGroupName} : ` +
+      `ses membres arrivent dans Google par la synchro du groupe Ouihelp « ${dyn.ouihelp.expectedName} ». ` +
+      `Associez la liste à ce groupe Google (alias) au lieu d'en créer un autre.`,
+  )
 }
 
 function emptyResult(groupEmail: string): DistributionListActionResult {
@@ -339,6 +528,7 @@ export async function createGroupForList(params: {
   copyMembers: boolean
 }): Promise<{ list: OnelaList; result: DistributionListActionResult }> {
   const { inv, list } = await findList(params.listId)
+  assertNotDynamicFed(inv, list)
   const groupEmail = params.groupEmail.trim().toLowerCase()
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(groupEmail)) throw new BadRequestError(`Adresse de groupe invalide : ${groupEmail}`)
   if (!params.name.trim()) throw new BadRequestError('Nom du groupe manquant')
@@ -359,13 +549,8 @@ export async function createGroupForList(params: {
   result.created = true
 
   // Qui peut écrire : comme dans Exchange. Une erreur ici ne défait pas la création.
-  const settings: Partial<GroupSettings> = {
-    whoCanPostMessage: list.acceptsExternalSenders ? 'ANYONE_CAN_POST' : 'ALL_IN_DOMAIN_CAN_POST',
-    messageModerationLevel: 'MODERATE_NONE',
-    includeInGlobalAddressList: list.hiddenFromAddressLists ? 'false' : 'true',
-  }
   try {
-    await withCreationRetry(() => updateGroupSettings(groupEmail, settings))
+    await withCreationRetry(() => updateGroupSettings(groupEmail, sendSettingsOf(list)))
   } catch (err) {
     result.warnings.push(`Réglages d'envoi non appliqués : ${errMsg(err)}`)
   }
@@ -391,6 +576,7 @@ export async function createGroupForList(params: {
 export async function linkGroupToList(params: {
   listId: string
   groupEmail: string
+  applySendSettings?: boolean
 }): Promise<{ list: OnelaList; result: DistributionListActionResult }> {
   const { inv, list } = await findList(params.listId)
   const groupEmail = params.groupEmail.trim().toLowerCase()
@@ -399,6 +585,13 @@ export async function linkGroupToList(params: {
   const result = emptyResult(group.email.toLowerCase())
   try {
     await addOnelaAliases(inv, list, group.email, result)
+    if (params.applySendSettings !== false) {
+      try {
+        await updateGroupSettings(group.email, sendSettingsOf(list))
+      } catch (err) {
+        result.warnings.push(`Réglages d'envoi non appliqués : ${errMsg(err)}`)
+      }
+    }
   } finally {
     await refreshGoogle().catch(() => undefined)
   }
@@ -410,6 +603,7 @@ export async function copyMembersToGroup(params: {
   groupEmail: string
 }): Promise<{ list: OnelaList; result: DistributionListActionResult }> {
   const { inv, list } = await findList(params.listId)
+  assertNotDynamicFed(inv, list)
   const groupEmail = params.groupEmail.trim().toLowerCase()
   const group = await getGoogleGroup(groupEmail)
   if (!group) throw new NotFoundError(`Aucun groupe Google ${groupEmail}`)

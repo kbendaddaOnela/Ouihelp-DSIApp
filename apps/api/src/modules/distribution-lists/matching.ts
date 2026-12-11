@@ -129,7 +129,12 @@ export function memberFromExchange(raw: Record<string, unknown>): RawMember {
   return { displayName: str(raw['DisplayName']) ?? str(raw['Name']) ?? email ?? '(sans nom)', kind, email, candidates }
 }
 
-export function feedOf(list: Pick<OnelaList, 'dynamic'>, members: RawMember[] | null): DistributionListFeed {
+export function feedOf(
+  list: Pick<OnelaList, 'dynamic'>,
+  members: RawMember[] | null,
+  hasDynamicGroup = false,
+): DistributionListFeed {
+  if (hasDynamicGroup) return 'groupe-dynamique'
   if (list.dynamic) return 'dynamique'
   if (!members) return 'inconnu'
   if (members.length === 0) return 'vide'
@@ -198,17 +203,23 @@ export function buildGoogleIndex(
   return index
 }
 
-/** Rapprochement d'une liste ONELA avec un groupe Google. */
-export function matchList(list: OnelaList, index: GoogleIndex): DistributionListSummary['google'] {
+/**
+ * Rapprochement d'une liste ONELA avec un groupe Google. `target` = groupe Google
+ * imposé (celui du groupe dynamique Ouihelp) : c'est lui qui doit porter les
+ * adresses de la liste, quel que soit le groupe qui les porte aujourd'hui.
+ */
+export function matchList(list: OnelaList, index: GoogleIndex, target: GoogleEntry | null = null): DistributionListSummary['google'] {
   const conflicts: DistributionListSummary['google']['conflicts'] = []
 
-  // 1. Un groupe porte déjà une adresse de la liste (ONELA ou autre)
-  let carrier: GoogleEntry | null = null
-  for (const a of [...list.onelaAddresses, ...list.addresses]) {
-    const e = index.byAddress.get(a)
-    if (e?.type === 'group') {
-      carrier = e
-      break
+  // 1. Groupe imposé, sinon un groupe qui porte déjà une adresse de la liste (ONELA ou autre)
+  let carrier: GoogleEntry | null = target
+  if (!carrier) {
+    for (const a of [...list.onelaAddresses, ...list.addresses]) {
+      const e = index.byAddress.get(a)
+      if (e?.type === 'group') {
+        carrier = e
+        break
+      }
     }
   }
   // Adresses ONELA prises par un autre objet que le groupe retenu : l'alias ne pourra pas être posé
@@ -219,7 +230,12 @@ export function matchList(list: OnelaList, index: GoogleIndex): DistributionList
   if (carrier) {
     const carried = new Set([carrier.email, ...(carrier.group?.aliases ?? [])])
     const complete = list.onelaAddresses.every((a) => carried.has(a))
-    return { status: complete ? 'migree' : 'sans-alias', group: carrier.group, matchedBy: 'adresse', conflicts }
+    return {
+      status: complete ? 'migree' : 'sans-alias',
+      group: carrier.group,
+      matchedBy: target ? 'groupe-dynamique' : 'adresse',
+      conflicts,
+    }
   }
 
   // 2. Même partie locale (ex. compta@mig.onela.com pour compta@onela.com), puis même nom
@@ -291,4 +307,42 @@ export function planMemberCopy(
     })
   }
   return out
+}
+
+// ── Groupes dynamiques ───────────────────────────────────────────────────────
+
+/** Groupe Google issu de la synchro SCIM d'un groupe Ouihelp : par adresse, sinon par nom. */
+export function googleGroupForOuihelp(
+  ouihelp: { displayName: string; mail: string | null },
+  index: GoogleIndex,
+): { entry: GoogleEntry; matchedBy: 'adresse' | 'nom' } | null {
+  if (ouihelp.mail) {
+    const e = index.byAddress.get(ouihelp.mail.toLowerCase())
+    if (e?.type === 'group') return { entry: e, matchedBy: 'adresse' }
+  }
+  const byName = index.groupsByName.get(normalizeName(ouihelp.displayName)) ?? []
+  return byName.length === 1 ? { entry: byName[0]!, matchedBy: 'nom' } : null
+}
+
+/** Groupe Ouihelp par nom : exact (casse ignorée), sinon au nom normalisé (accents, espaces, « _ » et « - »). */
+export function findByGroupName<T extends { displayName: string }>(groups: T[], name: string): T | null {
+  const lower = name.toLowerCase()
+  const exact = groups.find((g) => g.displayName.toLowerCase() === lower)
+  if (exact) return exact
+  const n = normalizeName(name)
+  const approx = groups.filter((g) => normalizeName(g.displayName) === n)
+  return approx.length === 1 ? approx[0]! : null
+}
+
+/** Écarts entre deux populations : un membre est « commun » s'il partage au moins une adresse. */
+export function compareMembers(
+  groupMembers: RawMember[],
+  listMembers: RawMember[],
+): { both: number; onlyInGroup: RawMember[]; onlyInList: RawMember[] } {
+  const listAddrs = new Set(listMembers.flatMap((m) => m.candidates))
+  const groupAddrs = new Set(groupMembers.flatMap((m) => m.candidates))
+  const onlyInGroup = groupMembers.filter((m) => !m.candidates.some((a) => listAddrs.has(a)))
+  // Les groupes imbriqués de la liste ne sont pas comparables à des utilisateurs : écartés
+  const onlyInList = listMembers.filter((m) => m.kind !== 'groupe' && !m.candidates.some((a) => groupAddrs.has(a)))
+  return { both: groupMembers.length - onlyInGroup.length, onlyInGroup, onlyInList }
 }

@@ -2,6 +2,7 @@
 
 /**
  * Comment la liste est alimentée :
+ *  - `groupe-dynamique` : membres recopiés depuis un groupe dynamique Entra ONELA (table de la DSI) ;
  *  - `dynamique` : liste de distribution dynamique Exchange (filtre de destinataires) ;
  *  - `directs`   : membres ajoutés un à un (utilisateurs, contacts) ;
  *  - `groupes`   : uniquement d'autres groupes imbriqués ;
@@ -9,7 +10,7 @@
  *  - `vide`      : aucun membre ;
  *  - `inconnu`   : membres non lus (erreur Graph).
  */
-export type DistributionListFeed = 'dynamique' | 'directs' | 'groupes' | 'mixte' | 'vide' | 'inconnu'
+export type DistributionListFeed = 'groupe-dynamique' | 'dynamique' | 'directs' | 'groupes' | 'mixte' | 'vide' | 'inconnu'
 
 /**
  * Rapprochement avec Google :
@@ -24,6 +25,41 @@ export interface DistributionListGoogleGroup {
   name: string
   aliases: string[]
   membersCount: number | null
+}
+
+export interface DistributionListMemberRef {
+  displayName: string
+  email: string | null
+}
+
+/** Comparaison des membres : groupe dynamique ONELA vs membres réellement affectés à la liste. */
+export interface DistributionListComparison {
+  both: number
+  /** Dans le groupe dynamique mais pas dans la liste */
+  onlyInGroup: number
+  /** Dans la liste mais pas dans le groupe dynamique */
+  onlyInList: number
+}
+
+/** Groupe dynamique qui alimente la liste, et son équivalent Ouihelp / Google. */
+export interface DistributionListDynamicGroup {
+  onela: {
+    id: string
+    name: string
+    found: boolean
+    membershipRule: string | null
+    membersCount: number | null
+    error: string | null
+  }
+  comparison: DistributionListComparison | null
+  ouihelp: {
+    expectedName: string
+    found: { id: string; displayName: string; mail: string | null; membershipRule: string | null } | null
+    membersCount: number | null
+    error: string | null
+  }
+  /** Groupe Google issu de la synchro SCIM du groupe Ouihelp */
+  google: (DistributionListGoogleGroup & { matchedBy: 'adresse' | 'nom' }) | null
 }
 
 export interface DistributionListSummary {
@@ -47,12 +83,14 @@ export interface DistributionListSummary {
   hiddenFromAddressLists: boolean
   managedBy: string[]
   membersError: string | null
+  /** Groupe dynamique qui alimente la liste (null : liste hors table DSI) */
+  dynamicGroup: DistributionListDynamicGroup | null
   google: {
     status: DistributionListGoogleStatus
     /** Groupe retenu (adresse ONELA portée, ou meilleur candidat) */
     group: DistributionListGoogleGroup | null
     /** Pourquoi ce groupe a été retenu */
-    matchedBy: 'adresse' | 'partie-locale' | 'nom' | null
+    matchedBy: 'groupe-dynamique' | 'adresse' | 'partie-locale' | 'nom' | null
     /** Adresses ONELA déjà prises chez Google par un AUTRE objet (utilisateur ou autre groupe) */
     conflicts: Array<{ address: string; usedBy: string; type: 'user' | 'group' }>
   }
@@ -81,6 +119,13 @@ export interface DistributionListMembersResponse {
   dynamicSnapshot: boolean
   /** Membres déjà présents dans le groupe Google rapproché (adresses en minuscules) */
   googleMembers: string[] | null
+  /** Écarts entre le groupe dynamique ONELA et la liste (null : pas de groupe dynamique) */
+  comparison: {
+    onlyInGroup: DistributionListMemberRef[]
+    onlyInList: DistributionListMemberRef[]
+    both: number
+    error: string | null
+  } | null
   error: string | null
 }
 
@@ -110,6 +155,8 @@ export interface LinkDistributionGroupRequest {
   listId: string
   /** Groupe Google existant qui doit porter les adresses ONELA en alias */
   groupEmail: string
+  /** Aligne « qui peut écrire » et la visibilité dans l'annuaire sur la liste Exchange (défaut : oui) */
+  applySendSettings?: boolean
 }
 
 export interface CopyDistributionMembersRequest {

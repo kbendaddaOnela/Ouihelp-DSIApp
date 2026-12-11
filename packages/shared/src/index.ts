@@ -134,6 +134,9 @@ export type {
 
 export type {
   DistributionListFeed,
+  DistributionListMemberRef,
+  DistributionListComparison,
+  DistributionListDynamicGroup,
   DistributionListGoogleStatus,
   DistributionListGoogleGroup,
   DistributionListSummary,

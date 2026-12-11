@@ -21,6 +21,8 @@ import type {
   DistributionListGoogleStatus,
   DistributionListActionResult,
   DistributionListGoogleGroup,
+  DistributionListDynamicGroup,
+  DistributionListMembersResponse,
 } from '@dsi-app/shared'
 import { usePermission } from '@/hooks/usePermission'
 import { Spinner } from '@/components/ui/spinner'
@@ -43,7 +45,8 @@ const btnCls =
   'inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50'
 
 const FEED_LABELS: Record<DistributionListFeed, { label: string; cls: string }> = {
-  dynamique: { label: 'Dynamique', cls: 'bg-purple-50 text-purple-700' },
+  'groupe-dynamique': { label: 'Groupe dynamique', cls: 'bg-indigo-50 text-indigo-700' },
+  dynamique: { label: 'Liste dynamique Exchange', cls: 'bg-purple-50 text-purple-700' },
   directs: { label: 'Membres directs', cls: 'bg-blue-50 text-blue-700' },
   groupes: { label: 'Groupes imbriqués', cls: 'bg-amber-50 text-amber-700' },
   mixte: { label: 'Directs + groupes', cls: 'bg-amber-50 text-amber-700' },
@@ -58,6 +61,7 @@ const GOOGLE_LABELS: Record<DistributionListGoogleStatus, { label: string; cls: 
 }
 
 const MATCHED_BY: Record<string, string> = {
+  'groupe-dynamique': 'groupe synchronisé depuis Ouihelp',
   adresse: 'porte une adresse de la liste',
   'partie-locale': 'même partie locale',
   nom: 'même nom',
@@ -250,6 +254,7 @@ function GoogleGroupPicker({ onSelect }: { onSelect: (g: DistributionListGoogleG
 function LinkDialog({ list, onClose }: { list: DistributionListSummary; onClose: () => void }) {
   const link = useLinkDistributionGroup()
   const [group, setGroup] = useState<DistributionListGoogleGroup | null>(list.google.group)
+  const [applySendSettings, setApplySendSettings] = useState(true)
   const carried = new Set(group ? [group.email, ...group.aliases] : [])
   const missing = list.onelaAddresses.filter((a) => !carried.has(a))
 
@@ -286,17 +291,24 @@ function LinkDialog({ list, onClose }: { list: DistributionListSummary; onClose:
               {missing.length ? <span className="font-mono">{missing.join(', ')}</span> : <i>aucun, le groupe porte déjà toutes les adresses</i>}
             </p>
           )}
+          <label className="flex items-start gap-2 text-xs text-gray-700">
+            <input type="checkbox" className="mt-0.5" checked={applySendSettings} onChange={(e) => setApplySendSettings(e.target.checked)} />
+            <span>
+              Aligner « qui peut écrire » sur la liste Exchange (
+              {list.acceptsExternalSenders ? 'tout le monde, y compris l’extérieur' : 'adresses de l’organisation seulement'})
+            </span>
+          </label>
           <ErrorBox error={link.error} />
           <div className="flex justify-end gap-2">
             <button onClick={onClose} className="rounded-md px-3 py-1.5 text-sm text-gray-600 hover:bg-gray-100">
               Annuler
             </button>
             <button
-              disabled={!group || link.isPending || missing.length === 0}
-              onClick={() => group && link.mutate({ listId: list.id, groupEmail: group.email })}
+              disabled={!group || link.isPending || (missing.length === 0 && !applySendSettings)}
+              onClick={() => group && link.mutate({ listId: list.id, groupEmail: group.email, applySendSettings })}
               className="inline-flex items-center gap-1.5 rounded-md bg-primary-600 px-3 py-1.5 text-sm text-white hover:bg-primary-700 disabled:opacity-50"
             >
-              {link.isPending && <Loader2 className="h-4 w-4 animate-spin" />} Ajouter les alias
+              {link.isPending && <Loader2 className="h-4 w-4 animate-spin" />} {missing.length ? 'Ajouter les alias' : 'Appliquer'}
             </button>
           </div>
         </>
@@ -344,6 +356,53 @@ function CopyMembersDialog({ list, onClose }: { list: DistributionListSummary; o
   )
 }
 
+// ── Écarts groupe dynamique / liste ──────────────────────────────────────────
+function RefList({ title, items, cls }: { title: string; items: { displayName: string; email: string | null }[]; cls: string }) {
+  return (
+    <div className="min-w-0 flex-1 rounded border border-gray-200 bg-white">
+      <div className={`border-b border-gray-100 px-2 py-1 font-medium ${cls}`}>
+        {title} ({items.length})
+      </div>
+      {items.length === 0 ? (
+        <p className="px-2 py-1 text-gray-400">Aucun</p>
+      ) : (
+        <ul className="max-h-48 overflow-y-auto px-2 py-1">
+          {items.map((m, i) => (
+            <li key={`${m.email ?? m.displayName}-${i}`} className="truncate py-0.5">
+              {m.displayName} {m.email && <span className="font-mono text-[11px] text-gray-400">{m.email}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+function ComparisonView({
+  comparison,
+  groupName,
+}: {
+  comparison: NonNullable<DistributionListMembersResponse['comparison']>
+  groupName: string
+}) {
+  if (comparison.error) return <p className="text-red-600">Comparaison impossible : {comparison.error}</p>
+  const aligned = comparison.onlyInGroup.length === 0 && comparison.onlyInList.length === 0
+  return (
+    <div className="space-y-1">
+      <p className="font-medium text-gray-700">
+        Membres du groupe {groupName} vs membres affectés à la liste : {comparison.both} en commun
+        {aligned && <span className="ml-1 text-green-700">✓ identiques</span>}
+      </p>
+      {!aligned && (
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <RefList title="Dans le groupe, absents de la liste" items={comparison.onlyInGroup} cls="text-orange-700" />
+          <RefList title="Dans la liste, hors du groupe" items={comparison.onlyInList} cls="text-orange-700" />
+        </div>
+      )}
+    </div>
+  )
+}
+
 // ── Détail d'une liste : membres et correspondances Google ──────────────────
 function MembersPanel({ list }: { list: DistributionListSummary }) {
   const { data, isLoading, error } = useDistributionListMembers(list.id)
@@ -360,6 +419,21 @@ function MembersPanel({ list }: { list: DistributionListSummary }) {
       {list.managedBy.length > 0 && (
         <p className="text-gray-500">Propriétaires Exchange : {list.managedBy.join(', ')}</p>
       )}
+      {list.dynamicGroup?.onela.membershipRule && (
+        <div>
+          <span className="font-medium text-gray-700">Règle de {list.dynamicGroup.onela.name} : </span>
+          <code className="break-all rounded bg-white px-1 py-0.5 text-[11px] text-indigo-800">{list.dynamicGroup.onela.membershipRule}</code>
+        </div>
+      )}
+      {list.dynamicGroup?.ouihelp.found?.membershipRule && (
+        <div>
+          <span className="font-medium text-gray-700">Règle de {list.dynamicGroup.ouihelp.found.displayName} (Ouihelp) : </span>
+          <code className="break-all rounded bg-white px-1 py-0.5 text-[11px] text-indigo-800">
+            {list.dynamicGroup.ouihelp.found.membershipRule}
+          </code>
+        </div>
+      )}
+      {data?.comparison && <ComparisonView comparison={data.comparison} groupName={list.dynamicGroup?.onela.name ?? 'groupe'} />}
       {isLoading ? (
         <div className="flex items-center gap-2 py-2 text-gray-400">
           <Loader2 className="h-4 w-4 animate-spin" /> Lecture des membres…
@@ -410,6 +484,58 @@ function MembersPanel({ list }: { list: DistributionListSummary }) {
   )
 }
 
+// ── Contrôles du groupe dynamique : ONELA → Ouihelp → Google ────────────────
+function Check({ ok, children, title }: { ok: boolean; children: ReactNode; title?: string }) {
+  return (
+    <div className={`flex gap-1 ${ok ? 'text-gray-600' : 'text-red-600'}`} title={title}>
+      <span className="shrink-0">{ok ? '✓' : '✗'}</span>
+      <span className="min-w-0 break-words">{children}</span>
+    </div>
+  )
+}
+
+function DynamicGroupChecks({ dyn }: { dyn: DistributionListDynamicGroup }) {
+  const cmp = dyn.comparison
+  return (
+    <div className="mt-1 space-y-0.5 text-[11px]">
+      <Check ok={dyn.onela.found} title={dyn.onela.error ?? undefined}>
+        ONELA <span className="font-mono">{dyn.onela.name}</span>
+        {dyn.onela.membersCount != null && <> · {dyn.onela.membersCount} membre(s)</>}
+        {dyn.onela.error && <> · {dyn.onela.error}</>}
+      </Check>
+      {cmp && (
+        <div className={`pl-3 ${cmp.onlyInGroup || cmp.onlyInList ? 'text-orange-700' : 'text-green-700'}`}>
+          {cmp.onlyInGroup || cmp.onlyInList
+            ? `écarts avec la liste : ${cmp.onlyInGroup} manquant(s), ${cmp.onlyInList} en trop`
+            : 'liste identique au groupe'}
+        </div>
+      )}
+      <Check ok={!!dyn.ouihelp.found} title={dyn.ouihelp.error ?? undefined}>
+        Ouihelp{' '}
+        <span className="font-mono">{dyn.ouihelp.found?.displayName ?? dyn.ouihelp.expectedName}</span>
+        {dyn.ouihelp.found ? (
+          dyn.ouihelp.membersCount != null && <> · {dyn.ouihelp.membersCount} membre(s)</>
+        ) : (
+          <> · {dyn.ouihelp.error ? 'non lu' : 'absent'}</>
+        )}
+      </Check>
+      <Check ok={!!dyn.google}>
+        Google{' '}
+        {dyn.google ? (
+          <>
+            <span className="font-mono">{dyn.google.email}</span>
+            {dyn.google.membersCount != null && <> · {dyn.google.membersCount} membre(s)</>}
+          </>
+        ) : dyn.ouihelp.found ? (
+          'absent (synchro Entra → Google ?)'
+        ) : (
+          'absent'
+        )}
+      </Check>
+    </div>
+  )
+}
+
 // ── Ligne de l'inventaire ────────────────────────────────────────────────────
 type Dialog = { kind: 'create' | 'link' | 'copy'; list: DistributionListSummary }
 
@@ -445,6 +571,7 @@ function ListRow({
         </td>
         <td className="px-3 py-2">
           <Pill cls={feed.cls}>{feed.label}</Pill>
+          {list.dynamicGroup && <DynamicGroupChecks dyn={list.dynamicGroup} />}
           <div className="mt-1 text-[11px] text-gray-500">
             {list.feed === 'dynamique'
               ? 'filtre Exchange'
@@ -480,7 +607,7 @@ function ListRow({
         <td className="px-3 py-2">
           {canWrite && (
             <div className="flex flex-wrap justify-end gap-1">
-              {list.google.status === 'absente' && (
+              {list.google.status === 'absente' && !list.dynamicGroup && (
                 <button onClick={() => onAction({ kind: 'create', list })} className={`${btnCls} border-primary-200 bg-primary-50 text-primary-700 hover:bg-primary-100`}>
                   <Plus className="h-3.5 w-3.5" /> Créer
                 </button>
@@ -490,7 +617,7 @@ function ListRow({
                   <Link2 className="h-3.5 w-3.5" /> Associer
                 </button>
               )}
-              {list.google.group && list.feed !== 'vide' && (
+              {list.google.group && list.feed !== 'vide' && !list.dynamicGroup && (
                 <button onClick={() => onAction({ kind: 'copy', list })} className={`${btnCls} border-gray-200 text-gray-700 hover:bg-gray-50`}>
                   <UserPlus className="h-3.5 w-3.5" /> Membres
                 </button>
@@ -643,10 +770,11 @@ export default function DistributionListsPage() {
       <div className="flex gap-2 rounded-lg border border-blue-100 bg-blue-50/50 p-3 text-xs text-blue-900">
         <Info className="h-4 w-4 shrink-0 text-blue-500" />
         <p>
-          Une liste est « migrée » quand un groupe Google porte son adresse @onela.com (adresse principale ou alias). Sinon l’app
-          propose le groupe Google le plus proche (même partie locale ou même nom) pour lui ajouter l’alias, ou la création d’un
-          groupe. Les listes <b>dynamiques</b> n’ont pas d’équivalent automatique chez Google : leurs membres actuels peuvent être
-          copiés une fois, les mouvements suivants seront à faire à la main.
+          Une liste est « migrée » quand un groupe Google porte son adresse @onela.com (adresse principale ou alias). Une liste
+          alimentée par un <b>groupe dynamique</b> (table de la DSI) se migre sur le groupe Google synchronisé depuis son
+          équivalent Ouihelp <span className="font-mono">ONELA - SG-DYN-…</span> : on lui ajoute l’alias, la synchro gère les
+          membres. Une liste sans groupe dynamique se migre en créant un groupe Google avec les mêmes membres. Les listes
+          dynamiques Exchange n’ont pas d’équivalent automatique : leurs membres actuels peuvent être copiés une fois.
         </p>
       </div>
 

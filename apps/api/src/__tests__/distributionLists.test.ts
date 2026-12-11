@@ -3,7 +3,10 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   buildGoogleIndex,
+  compareMembers,
   feedOf,
+  findByGroupName,
+  googleGroupForOuihelp,
   matchList,
   memberFromExchange,
   memberFromGraph,
@@ -11,6 +14,7 @@ import {
   planMemberCopy,
   type OnelaList,
 } from '../modules/distribution-lists/matching'
+import { DL_DYNAMIC_GROUPS, mappingFor, ouihelpGroupName } from '../modules/distribution-lists/dynamicGroups'
 
 function list(raw: Record<string, unknown>, dynamic = false): OnelaList {
   const l = normalizeOnelaList({ Guid: 'g-1', DisplayName: 'Comptabilité', ...raw }, dynamic)
@@ -108,4 +112,62 @@ test('recopie des membres : alias ONELA résolus, suspendus et introuvables éca
   )
   const skipped = plan.filter((p) => p.action === 'skip').map((p) => p.email)
   assert.deepEqual(skipped, ['bdurand@onela.com', 'zz@onela.com', 'x@mig.onela.com'])
+})
+
+// ── Groupes dynamiques ───────────────────────────────────────────────────────
+
+test('table DSI : 30 listes, GUID et adresses uniques', () => {
+  assert.equal(DL_DYNAMIC_GROUPS.length, 30)
+  assert.equal(new Set(DL_DYNAMIC_GROUPS.map((m) => m.listId)).size, 30)
+  assert.equal(new Set(DL_DYNAMIC_GROUPS.map((m) => m.onelaGroupId)).size, 30)
+  assert.equal(new Set(DL_DYNAMIC_GROUPS.map((m) => m.listEmail)).size, 30)
+  assert.ok(DL_DYNAMIC_GROUPS.every((m) => /^SG-DYN-ONELA-/.test(m.onelaGroupName) && m.listEmail.endsWith('@onela.com')))
+})
+
+test('liste rattachée par objet Entra, sinon par adresse', () => {
+  const dsi = mappingFor({ id: 'x', entraId: 'F7857B22-EA1E-4096-97F0-87E2BD272A6C', addresses: [] })
+  assert.equal(dsi?.onelaGroupName, 'SG-DYN-ONELA-DSI')
+  const paie = mappingFor({ id: 'x', entraId: null, addresses: ['paie@onela.com'] })
+  assert.equal(paie?.onelaGroupName, 'SG-DYN-ONELA-RH-PAIE')
+  assert.equal(mappingFor({ id: 'x', entraId: 'y', addresses: ['autre@onela.com'] }), null)
+})
+
+test('nom Ouihelp et recherche tolérante aux accents / séparateurs', () => {
+  assert.equal(ouihelpGroupName('SG-DYN-ONELA-RA-Rhône Alpes'), 'ONELA - SG-DYN-RA-Rhône Alpes')
+  const groups = [{ displayName: 'ONELA - SG-DYN-RA-RHONE_ALPES' }, { displayName: 'ONELA - SG-DYN-DSI' }]
+  assert.equal(findByGroupName(groups, 'ONELA - SG-DYN-dsi')?.displayName, 'ONELA - SG-DYN-DSI')
+  assert.equal(findByGroupName(groups, 'ONELA - SG-DYN-RA-Rhône Alpes')?.displayName, 'ONELA - SG-DYN-RA-RHONE_ALPES')
+  assert.equal(findByGroupName(groups, 'ONELA - SG-DYN-RS-SUD_EST'), null)
+})
+
+test('groupe Google du groupe Ouihelp : par adresse, sinon par nom ; la liste vise ce groupe', () => {
+  const idx = buildGoogleIndex([], [
+    { email: 'sg-dyn-dsi@mig.onela.com', name: 'ONELA - SG-DYN-DSI' },
+    { email: 'service-dsi@mig.onela.com', name: 'Service DSI', aliases: ['service-dsi@onela.com'] },
+  ])
+  const byName = googleGroupForOuihelp({ displayName: 'ONELA - SG-DYN-DSI', mail: null }, idx)
+  assert.equal(byName?.matchedBy, 'nom')
+  assert.equal(byName?.entry.email, 'sg-dyn-dsi@mig.onela.com')
+  // L'adresse est portée par un autre groupe : la liste vise quand même le groupe synchronisé, avec un conflit
+  const m = matchList(list({ PrimarySmtpAddress: 'service-dsi@onela.com' }), idx, byName!.entry)
+  assert.equal(m.status, 'sans-alias')
+  assert.equal(m.matchedBy, 'groupe-dynamique')
+  assert.deepEqual(m.conflicts, [{ address: 'service-dsi@onela.com', usedBy: 'service-dsi@mig.onela.com', type: 'group' }])
+  assert.equal(feedOf(list({ PrimarySmtpAddress: 'service-dsi@onela.com' }), [], true), 'groupe-dynamique')
+})
+
+test('comparaison groupe dynamique / liste par adresse commune', () => {
+  const u = (mail: string, upn?: string) =>
+    memberFromGraph({ '@odata.type': '#microsoft.graph.user', displayName: mail, mail, userPrincipalName: upn ?? mail })
+  const group = [u('a@onela.com'), u('b@onela.com', 'b.upn@onela.com'), u('c@onela.com')]
+  const lst = [
+    u('a@onela.com'),
+    memberFromExchange({ RecipientTypeDetails: 'UserMailbox', DisplayName: 'B', PrimarySmtpAddress: 'b.upn@onela.com' }),
+    u('z@onela.com'),
+    memberFromGraph({ '@odata.type': '#microsoft.graph.group', displayName: 'G', mail: 'g@onela.com' }),
+  ]
+  const cmp = compareMembers(group, lst)
+  assert.equal(cmp.both, 2)
+  assert.deepEqual(cmp.onlyInGroup.map((m) => m.email), ['c@onela.com'])
+  assert.deepEqual(cmp.onlyInList.map((m) => m.email), ['z@onela.com'])
 })
