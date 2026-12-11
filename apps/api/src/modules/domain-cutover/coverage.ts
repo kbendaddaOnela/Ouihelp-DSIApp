@@ -23,11 +23,25 @@
 // correspond (groupe dynamique de la table, même partie locale, même nom) : la liste est alors
 // couverte, mais Gmail refusera l'adresse tant que l'alias n'est pas posé, ce que la ligne dit.
 //
-// Lecture seule partout. Les droits Graph ONELA manquants (Group.Read.All, OrgContact.Read.All)
+// Comptes ONELA de salariés Ouihelp : certains collaborateurs Ouihelp ont un compte ONELA, créé
+// pour leur donner accès à SharePoint ou à Ximi. Un objet ONELA manquant dont la partie locale ou
+// le nom se retrouve dans Entra Ouihelp sur un autre domaine que mig.onela.com est « mis de côté » :
+// il sera supprimé, il ne compte ni dans les manquants ni dans les refus Gmail.
+//
+// Alias : une adresse refusée d'un objet dont le compte ou groupe Google est connu peut y être
+// posée en alias (fixCoverageAliases, simulation puis exécution). C'est la seule écriture du
+// contrôle ; le reste est en lecture seule. Les droits Graph ONELA manquants (Group.Read.All, OrgContact.Read.All)
 // ne font pas échouer le contrôle : la source concernée est signalée en avertissement.
-import type { DomainCoverage, DomainCoverageRow } from '@dsi-app/shared'
+import type {
+  DomainCoverage,
+  DomainCoverageAliasAction,
+  DomainCoverageAliasResult,
+  DomainCoverageRow,
+} from '@dsi-app/shared'
 import { getMsToken, getOnelaToken, ouihelpCreds } from '../../integrations/microsoft/auth'
-import { listAllGoogleGroups, listAllGoogleUsers } from '../../integrations/google/groups'
+import { addGoogleAlias } from '../../integrations/google/directory'
+import { addGroupAlias, listAllGoogleGroups, listAllGoogleUsers } from '../../integrations/google/groups'
+import { mapLimit } from '../../lib/mapLimit'
 import { fetchWithTimeout } from '../../lib/httpClient'
 import { DL_DYNAMIC_GROUPS } from '../distribution-lists/dynamicGroups'
 import {
@@ -52,6 +66,7 @@ interface DirectoryObject {
   mail?: string | null
   proxyAddresses?: string[] | null
   accountEnabled?: boolean | null
+  userType?: string | null
 }
 
 const domainOf = (a: string) => a.slice(a.lastIndexOf('@') + 1).toLowerCase()
@@ -154,6 +169,55 @@ async function loadOuihelpObjects(warnings: string[]): Promise<DirectoryObject[]
   return results.flat()
 }
 
+// ── Salariés Ouihelp qui ont aussi un compte ONELA ──────────────────────────
+
+export interface OuihelpStaffIndex {
+  /** Partie locale → adresse Ouihelp (hors mig.onela.com / onela.com) */
+  byLocal: Map<string, string>
+  /** Nom normalisé → adresse Ouihelp */
+  byName: Map<string, string>
+}
+
+/** Index des comptes Ouihelp membres (pas invités) sur un autre domaine que mig.onela.com / onela.com. */
+export function buildOuihelpStaffIndex(users: DirectoryObject[]): OuihelpStaffIndex {
+  const index: OuihelpStaffIndex = { byLocal: new Map(), byName: new Map() }
+  const ignored = new Set([MIG_DOMAIN, DOMAIN])
+  for (const u of users) {
+    if (u.userType && u.userType !== 'Member') continue
+    const addrs = [u.mail, u.userPrincipalName]
+      .filter((a): a is string => !!a && a.includes('@') && !a.includes('#EXT#'))
+      .map((a) => a.toLowerCase())
+    const foreign = addrs.filter((a) => !ignored.has(domainOf(a)) && !domainOf(a).endsWith('.onmicrosoft.com'))
+    if (foreign.length === 0 || addrs.some((a) => ignored.has(domainOf(a)))) continue
+    const label = foreign[0]!
+    for (const a of foreign) if (!index.byLocal.has(localOf(a))) index.byLocal.set(localOf(a), label)
+    const name = u.displayName ? normalizeName(u.displayName) : ''
+    if (name && !index.byName.has(name)) index.byName.set(name, label)
+  }
+  return index
+}
+
+/** Compte Ouihelp d'un objet ONELA : même partie locale qu'une de ses adresses, sinon même nom. */
+export function matchOuihelpStaff(row: { sourceName: string; addresses: string[] }, index: OuihelpStaffIndex): string | null {
+  for (const a of row.addresses) {
+    const hit = index.byLocal.get(localOf(a))
+    if (hit) return hit
+  }
+  return index.byName.get(normalizeName(row.sourceName)) ?? null
+}
+
+async function loadOuihelpStaff(warnings: string[]): Promise<OuihelpStaffIndex> {
+  try {
+    const { tid, cid, sec } = ouihelpCreds()
+    const token = await getMsToken(tid, cid, sec)
+    const users = await listAll(token, '/users?$select=id,displayName,userPrincipalName,mail,userType&$top=999')
+    return buildOuihelpStaffIndex(users)
+  } catch (err) {
+    warnings.push(`Comptes Ouihelp non lus (mise de côté impossible) : ${err instanceof Error ? err.message : String(err)}`)
+    return { byLocal: new Map(), byName: new Map() }
+  }
+}
+
 // ── Annuaire Google : ce que Gmail acceptera ────────────────────────────────
 
 export interface GoogleDirectoryEntry {
@@ -163,11 +227,13 @@ export interface GoogleDirectoryEntry {
   /** Adresses dans les domaines alias (gérées par Google) */
   nonEditableAliases?: string[] | null
   suspended?: boolean | null
+  kind?: 'user' | 'group'
 }
 
 export interface GoogleRecipient {
   target: string
   suspended: boolean
+  kind: 'user' | 'group'
 }
 
 /** Index adresse (minuscules) → compte ou groupe Google qui la reçoit. */
@@ -175,7 +241,7 @@ export function buildGoogleIndex(entries: GoogleDirectoryEntry[]): Map<string, G
   const index = new Map<string, GoogleRecipient>()
   for (const e of entries) {
     const target = e.email.toLowerCase()
-    const value = { target, suspended: e.suspended === true }
+    const value: GoogleRecipient = { target, suspended: e.suspended === true, kind: e.kind ?? 'user' }
     for (const a of [e.email, ...(e.aliases ?? []), ...(e.nonEditableAliases ?? [])]) {
       const key = a.trim().toLowerCase()
       // Un compte actif l'emporte sur un compte suspendu qui porterait la même adresse
@@ -247,10 +313,71 @@ async function loadGoogleDirectory(): Promise<{ entries: GoogleDirectoryEntry[];
   const [users, rawGroups] = await Promise.all([listAllGoogleUsers(), listAllGoogleGroups()])
   const groups = applyPendingChanges(rawGroups, pendingGoogleChanges())
   return {
-    entries: [...users.map((u) => ({ ...u, email: u.primaryEmail })), ...groups],
+    entries: [
+      ...users.map((u) => ({ ...u, email: u.primaryEmail, kind: 'user' as const })),
+      ...groups.map((g) => ({ ...g, kind: 'group' as const })),
+    ],
     lists: buildListIndex(users, groups),
   }
 }
+
+// Alias posés par le contrôle, réappliqués 30 min : la liste Google met plusieurs minutes à les montrer.
+const PENDING_TTL_MS = 30 * 60_000
+const pendingAliases = new Map<string, { recipient: GoogleRecipient; at: number }>()
+
+function applyPendingAliases(index: Map<string, GoogleRecipient>): void {
+  const now = Date.now()
+  for (const [address, p] of pendingAliases) {
+    if (now - p.at > PENDING_TTL_MS) pendingAliases.delete(address)
+    else if (!index.get(address) || index.get(address)!.suspended) index.set(address, p.recipient)
+  }
+}
+
+/**
+ * Compte ou groupe Google qui peut recevoir les adresses refusées d'une ligne : celui qui accepte
+ * déjà une de ses adresses, sinon son compte Ouihelp (synchronisé chez Google par SCIM), sinon le
+ * groupe Google retrouvé pour une liste.
+ */
+export function aliasTargetOf(
+  row: Pick<DomainCoverageRow, 'status' | 'target' | 'mxTarget' | 'mxRefused'>,
+  index: Map<string, GoogleRecipient>
+): string | null {
+  if (row.mxRefused.length === 0 || row.status === 'mis-de-cote') return null
+  for (const candidate of [row.mxTarget, row.status === 'entra' || row.status === 'google' ? row.target : null]) {
+    if (!candidate) continue
+    const hit = index.get(candidate.toLowerCase())
+    if (hit && !hit.suspended && hit.target === candidate.toLowerCase()) return hit.target
+  }
+  return null
+}
+
+/** Alias à poser pour les lignes dont la cible Google est connue. */
+export function planAliasFixes(rows: DomainCoverageRow[], index: Map<string, GoogleRecipient>): DomainCoverageAliasAction[] {
+  const actions: DomainCoverageAliasAction[] = []
+  for (const r of rows) {
+    if (!r.aliasTarget) continue
+    const target = index.get(r.aliasTarget)
+    if (!target) continue
+    for (const address of r.mxRefused) {
+      const holder = index.get(address)
+      const base = { address, target: target.target, targetKind: target.kind, sourceName: r.sourceName }
+      if (holder && holder.target !== target.target) {
+        actions.push({
+          ...base,
+          status: 'ignoree',
+          detail: `Déjà portée par ${holder.kind === 'group' ? 'le groupe' : 'le compte'} ${holder.target}${holder.suspended ? ' (suspendu)' : ''} : une adresse ne peut être qu'à un seul objet Google.`,
+        })
+      } else {
+        actions.push({ ...base, status: 'a-poser', detail: null })
+      }
+    }
+  }
+  return actions
+}
+
+// Dernier contrôle, pour que la pose d'alias s'appuie sur ce que l'utilisateur vient de voir
+const LAST_RUN_TTL_MS = 15 * 60_000
+let lastRun: { coverage: DomainCoverage; index: Map<string, GoogleRecipient>; at: number } | null = null
 
 /** Contrôle complet, un résultat par objet ONELA qui porte au moins une adresse @onela.com. */
 export async function computeCoverage(): Promise<DomainCoverage> {
@@ -270,11 +397,18 @@ export async function computeCoverage(): Promise<DomainCoverage> {
     },
   ]
 
-  const [ouihelpObjects, google] = await Promise.all([loadOuihelpObjects(warnings), loadGoogleDirectory()])
+  const [ouihelpObjects, google, staff] = await Promise.all([
+    loadOuihelpObjects(warnings),
+    loadGoogleDirectory(),
+    loadOuihelpStaff(warnings),
+  ])
   const index = buildOuihelpIndex(ouihelpObjects)
   const googleIndex = buildGoogleIndex(google.entries)
+  applyPendingAliases(googleIndex)
 
-  const pending: Array<Omit<DomainCoverageRow, 'status' | 'target' | 'detail' | 'mx' | 'mxTarget' | 'mxRefused'>> = []
+  const pending: Array<
+    Omit<DomainCoverageRow, 'status' | 'target' | 'detail' | 'mx' | 'mxTarget' | 'mxRefused' | 'aliasTarget'>
+  > = []
   const seen = new Set<string>()
   for (const s of sources) {
     let objects: DirectoryObject[]
@@ -302,7 +436,7 @@ export async function computeCoverage(): Promise<DomainCoverage> {
     }
   }
 
-  const rows: DomainCoverageRow[] = pending.map((p): DomainCoverageRow => {
+  const classify = (p: (typeof pending)[number]): Omit<DomainCoverageRow, 'aliasTarget'> => {
     const mx = evaluateMx(p.addresses, googleIndex)
     const entra = matchOuihelp(p.addresses, index)
     if (entra) return { ...p, ...mx, status: 'entra', target: entra, detail: null }
@@ -319,15 +453,30 @@ export async function computeCoverage(): Promise<DomainCoverage> {
       }
     }
     if (mx.mxTarget) return { ...p, ...mx, status: 'google', target: mx.mxTarget, detail: null }
+    const ouihelp = p.sourceKind === 'user' ? matchOuihelpStaff(p, staff) : null
+    if (ouihelp) {
+      return {
+        ...p,
+        ...mx,
+        status: 'mis-de-cote',
+        target: ouihelp,
+        detail: 'Compte ONELA d’un salarié Ouihelp (accès SharePoint / Ximi) : à supprimer, hors décompte.',
+      }
+    }
     return { ...p, ...mx, status: 'manquante', target: null, detail: null }
+  }
+  const rows: DomainCoverageRow[] = pending.map((p) => {
+    const row = classify(p)
+    return { ...row, aliasTarget: aliasTargetOf(row, googleIndex) }
   })
+  const counted = rows.filter((r) => r.status !== 'mis-de-cote')
 
-  const mxOk = rows.filter((r) => r.mx === 'ok').length
-  if (rows.length > 0 && mxOk === 0) {
+  const mxOk = counted.filter((r) => r.mx === 'ok').length
+  if (counted.length > 0 && mxOk === 0) {
     warnings.push(
       'Aucune adresse @onela.com n’existe telle quelle chez Google : onela.com ne semble pas encore déclaré dans la console Google (domaine alias ou secondaire). Ne pas basculer le MX.'
     )
-  } else if (rows.some((r) => r.mx === 'a-confirmer')) {
+  } else if (counted.some((r) => r.mx === 'a-confirmer')) {
     warnings.push(
       'Certaines adresses n’existent chez Google qu’en @mig.onela.com : elles ne seront acceptées que si onela.com est domaine alias de mig.onela.com (console Google → Domaines).'
     )
@@ -335,7 +484,9 @@ export async function computeCoverage(): Promise<DomainCoverage> {
 
   // Ce que Gmail refusera d'abord, puis les manquants Entra, puis le reste
   const rank = (r: DomainCoverageRow) =>
-    (r.mx === 'refusee' ? 0 : r.mx === 'a-confirmer' ? 2 : 4) + (r.status === 'manquante' || r.status === 'erreur' ? 0 : 1)
+    r.status === 'mis-de-cote'
+      ? 10
+      : (r.mx === 'refusee' ? 0 : r.mx === 'a-confirmer' ? 2 : 4) + (r.status === 'manquante' || r.status === 'erreur' ? 0 : 1)
   rows.sort((a, b) => rank(a) - rank(b) || a.addresses[0]!.localeCompare(b.addresses[0]!))
 
   const totals = {
@@ -346,12 +497,53 @@ export async function computeCoverage(): Promise<DomainCoverage> {
     erreur: 0,
     addresses: 0,
     mxOk,
-    mxToConfirm: rows.filter((r) => r.mx === 'a-confirmer').length,
-    mxRefused: rows.filter((r) => r.mx === 'refusee').length,
+    mxToConfirm: counted.filter((r) => r.mx === 'a-confirmer').length,
+    mxRefused: counted.filter((r) => r.mx === 'refusee').length,
+    misDeCote: 0,
+    aliasFixable: planAliasFixes(rows, googleIndex).filter((a) => a.status === 'a-poser').length,
   }
   for (const r of rows) {
-    totals[r.status]++
+    if (r.status === 'mis-de-cote') totals.misDeCote++
+    else totals[r.status]++
     totals.addresses += r.addresses.length
   }
-  return { generatedAt: new Date().toISOString(), totals, warnings: [...new Set(warnings)], rows }
+  const coverage = { generatedAt: new Date().toISOString(), totals, warnings: [...new Set(warnings)], rows }
+  lastRun = { coverage, index: googleIndex, at: Date.now() }
+  return coverage
+}
+
+/**
+ * Pose en alias Google les adresses refusées dont la cible est connue. Plan calculé sur le dernier
+ * contrôle (moins de 15 min), sinon sur un contrôle relancé. `dryRun` : plan seul, rien n'est écrit.
+ */
+export async function fixCoverageAliases(dryRun: boolean, by: string): Promise<DomainCoverageAliasResult> {
+  if (!lastRun || Date.now() - lastRun.at > LAST_RUN_TTL_MS) await computeCoverage()
+  const run = lastRun!
+  const actions = planAliasFixes(run.coverage.rows, run.index)
+  if (!dryRun) {
+    await mapLimit(
+      actions.filter((a) => a.status === 'a-poser'),
+      4,
+      async (a) => {
+        try {
+          if (a.targetKind === 'group') {
+            const res = await addGroupAlias(a.target, a.address)
+            a.status = res.added ? 'posee' : 'deja-presente'
+          } else {
+            await addGoogleAlias(a.target, a.address)
+            a.status = 'posee'
+          }
+          const recipient: GoogleRecipient = { target: a.target, suspended: false, kind: a.targetKind }
+          pendingAliases.set(a.address, { recipient, at: Date.now() })
+          run.index.set(a.address, recipient)
+          console.log(`[domain-cutover] alias ${a.address} → ${a.target} (${a.status}) par ${by}`)
+        } catch (err) {
+          a.status = 'erreur'
+          a.detail = err instanceof Error ? err.message : String(err)
+          console.error(`[domain-cutover] alias ${a.address} → ${a.target} en erreur (${by})`, err)
+        }
+      }
+    )
+  }
+  return { dryRun, coverageAt: run.coverage.generatedAt, actions }
 }

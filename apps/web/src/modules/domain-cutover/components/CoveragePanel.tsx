@@ -1,8 +1,9 @@
 import { useMemo, useState, type ReactNode } from 'react'
-import { Download, Globe, Loader2, Play } from 'lucide-react'
+import { AtSign, Download, Globe, Loader2, Play } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import type { DomainCoverage, DomainCoverageRow } from '@dsi-app/shared'
-import type { useCoverage } from '../hooks'
+import type { DomainCoverage, DomainCoverageAliasAction, DomainCoverageRow } from '@dsi-app/shared'
+import { usePermission } from '@/hooks/usePermission'
+import { useCoverageAliases, type useCoverage } from '../hooks'
 
 /**
  * Chaque objet ONELA qui porte une adresse @onela.com doit avoir son équivalent AVANT de pointer
@@ -18,6 +19,7 @@ const STATUS_LABEL: Record<Status, string> = {
   google: 'Google',
   manquante: 'Manquant',
   erreur: 'Erreur',
+  'mis-de-cote': 'Mis de côté',
 }
 
 const STATUS_CLS: Record<Status, string> = {
@@ -25,6 +27,7 @@ const STATUS_CLS: Record<Status, string> = {
   google: 'text-emerald-700',
   manquante: 'text-red-700',
   erreur: 'text-amber-700',
+  'mis-de-cote': 'text-gray-500',
 }
 
 const MX_LABEL: Record<Mx, string> = {
@@ -64,6 +67,7 @@ function downloadCsv(data: DomainCoverage, rows: DomainCoverageRow[]) {
     'Gmail après bascule MX',
     'Reçu par (Google)',
     'Adresses refusées par Gmail',
+    'Alias posable sur (Google)',
   ]
   const lines = [
     header.join(';'),
@@ -80,6 +84,7 @@ function downloadCsv(data: DomainCoverage, rows: DomainCoverageRow[]) {
         esc(MX_LABEL[r.mx]),
         esc(r.mxTarget),
         esc(r.mxRefused.join(' ')),
+        esc(r.aliasTarget),
       ].join(';')
     ),
   ]
@@ -114,7 +119,79 @@ function Chip({
   )
 }
 
+const ACTION_LABEL: Record<DomainCoverageAliasAction['status'], string> = {
+  'a-poser': 'À poser',
+  posee: 'Posée',
+  'deja-presente': 'Déjà présente',
+  ignoree: 'Ignorée',
+  erreur: 'Erreur',
+}
+
+/** Pose en alias Google des adresses refusées dont le compte ou groupe cible est connu. */
+function AliasFix({ data, onDone }: { data: DomainCoverage; onDone: () => void }) {
+  const fix = useCoverageAliases()
+  const result = fix.data
+  const count = (s: DomainCoverageAliasAction['status']) => result?.actions.filter((a) => a.status === s).length ?? 0
+  const notable = result?.actions.filter((a) => a.status !== 'a-poser' && a.status !== 'posee') ?? []
+
+  return (
+    <div className="rounded border border-indigo-100 bg-indigo-50/40 px-3 py-2 text-xs">
+      <div className="flex flex-wrap items-center gap-2">
+        <AtSign className="h-3.5 w-3.5 text-indigo-600" />
+        <span className="text-gray-700">
+          {data.totals.aliasFixable} adresse(s) refusée(s) peuvent être posées en alias sur le compte ou groupe Google
+          déjà connu.
+        </span>
+        {(!result || !result.dryRun) && (
+          <button
+            onClick={() => fix.mutate(true)}
+            disabled={fix.isPending || data.totals.aliasFixable === 0}
+            className="ml-auto flex items-center gap-1 rounded-md border border-indigo-200 bg-white px-2 py-1 font-medium text-indigo-700 hover:bg-indigo-50 disabled:opacity-50"
+          >
+            {fix.isPending && <Loader2 className="h-3 w-3 animate-spin" />}
+            Simuler la pose des alias
+          </button>
+        )}
+        {result?.dryRun && (
+          <button
+            onClick={() => fix.mutate(false, { onSuccess: onDone })}
+            disabled={fix.isPending || count('a-poser') === 0}
+            className="ml-auto flex items-center gap-1 rounded-md bg-indigo-600 px-2 py-1 font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+          >
+            {fix.isPending && <Loader2 className="h-3 w-3 animate-spin" />}
+            Poser {count('a-poser')} alias chez Google
+          </button>
+        )}
+      </div>
+      {fix.isError && (
+        <p className="mt-1 text-red-700">{fix.error instanceof Error ? fix.error.message : 'Pose impossible'}</p>
+      )}
+      {result && (
+        <div className="mt-2">
+          <p className="text-gray-600">
+            {result.dryRun
+              ? `Simulation : ${count('a-poser')} à poser, ${count('ignoree')} ignorée(s). Rien n’a été modifié.`
+              : `Fait : ${count('posee')} posée(s), ${count('deja-presente')} déjà présente(s), ${count('ignoree')} ignorée(s), ${count('erreur')} en erreur. Le contrôle est relancé ; Google peut mettre quelques minutes à montrer les nouveaux alias.`}
+          </p>
+          <details className="mt-1">
+            <summary className="cursor-pointer text-indigo-700">Détail ({result.actions.length})</summary>
+            <ul className="mt-1 max-h-48 overflow-auto font-mono">
+              {[...notable, ...result.actions.filter((a) => !notable.includes(a))].map((a) => (
+                <li key={a.address} className={cn(a.status === 'erreur' || a.status === 'ignoree' ? 'text-amber-800' : 'text-gray-700')}>
+                  {ACTION_LABEL[a.status]} · {a.address} → {a.target}
+                  {a.detail && <span className="block pl-4 font-sans text-gray-500">{a.detail}</span>}
+                </li>
+              ))}
+            </ul>
+          </details>
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function CoveragePanel({ check }: { check: ReturnType<typeof useCoverage> }) {
+  const canWrite = usePermission('migration:write')
   const data = check.data
   const [filter, setFilter] = useState<Filter>('mx-refusee')
   const [hideDisabled, setHideDisabled] = useState(false)
@@ -166,7 +243,9 @@ export function CoveragePanel({ check }: { check: ReturnType<typeof useCoverage>
         Entra Ouihelp (Google suivra par SCIM), sinon directement chez Google (BAL partagées, listes). En plus, chaque
         adresse @onela.com est cherchée telle quelle dans l’annuaire Google : c’est ce que Gmail acceptera une fois
         le MX basculé. « Refusée » = rejet à l’expéditeur. « À confirmer » = n’existe qu’en @mig.onela.com, acceptée
-        seulement si onela.com est domaine alias de mig.onela.com dans la console Google. Compter une à deux minutes.
+        seulement si onela.com est domaine alias de mig.onela.com dans la console Google. « Mis de côté » = compte
+        ONELA d’un salarié Ouihelp (accès SharePoint / Ximi), retrouvé dans Entra Ouihelp sur un autre domaine que
+        mig.onela.com : à supprimer, hors décompte. Compter une à deux minutes.
       </p>
 
       {check.isError && (
@@ -223,6 +302,15 @@ export function CoveragePanel({ check }: { check: ReturnType<typeof useCoverage>
             <Chip active={filter === 'mx-ok'} onClick={() => setFilter('mx-ok')} className="bg-emerald-50 text-emerald-700 hover:bg-emerald-100">
               {data.totals.mxOk} acceptés
             </Chip>
+            {data.totals.misDeCote > 0 && (
+              <Chip
+                active={filter === 'mis-de-cote'}
+                onClick={() => setFilter('mis-de-cote')}
+                className="bg-gray-100 text-gray-600 hover:bg-gray-200"
+              >
+                {data.totals.misDeCote} mis de côté (Ouihelp)
+              </Chip>
+            )}
             {data.totals.erreur > 0 && (
               <Chip active={filter === 'erreur'} onClick={() => setFilter('erreur')} className="bg-amber-50 text-amber-700 hover:bg-amber-100">
                 {data.totals.erreur} en erreur
@@ -233,6 +321,10 @@ export function CoveragePanel({ check }: { check: ReturnType<typeof useCoverage>
               Masquer les comptes ONELA désactivés
             </label>
           </div>
+
+          {canWrite && (data.totals.aliasFixable > 0 || data.totals.mxRefused > 0) && (
+            <AliasFix data={data} onDone={() => check.mutate()} />
+          )}
 
           {data.warnings.map((w) => (
             <p key={w} className="rounded bg-amber-50 px-2 py-1 text-xs text-amber-800">

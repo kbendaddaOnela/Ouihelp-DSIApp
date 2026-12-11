@@ -193,6 +193,8 @@ export type {
 export type {
   DomainCoverageRow,
   DomainCoverage,
+  DomainCoverageAliasAction,
+  DomainCoverageAliasResult,
   DomainCutoverInventory,
   DomainCutoverRunKind,
   DomainCutoverRunStatus,

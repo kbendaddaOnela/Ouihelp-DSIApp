@@ -183,14 +183,14 @@ test('check-list : coche ce que l’inventaire prouve, ne retire jamais une coch
   assert.deepEqual(back.filter((u) => !u.done).map((u) => u.itemId), ['prep-sync'])
 
   // Couverture avec avertissement : pas de coche
-  const cov = { generatedAt: '', totals: { total: 3, entra: 3, google: 0, manquante: 0, erreur: 0, addresses: 3, mxOk: 3, mxToConfirm: 0, mxRefused: 0 }, warnings: ['Groupes Ouihelp non lus'], rows: [] }
+  const cov = { generatedAt: '', totals: { total: 3, entra: 3, google: 0, manquante: 0, erreur: 0, addresses: 3, mxOk: 3, mxToConfirm: 0, mxRefused: 0, misDeCote: 0, aliasFixable: 0 }, warnings: ['Groupes Ouihelp non lus'], rows: [] }
   assert.deepEqual(planChecklistAutoUpdates([], undefined, cov), [])
   assert.deepEqual(planChecklistAutoUpdates([], undefined, { ...cov, warnings: [] }), [{ itemId: 'prep-coverage', done: true }])
 })
 
 test('check-list : la couverture ne coche pas si Gmail refusera ou si c’est à confirmer', async () => {
   const { planChecklistAutoUpdates } = await import('@dsi-app/shared')
-  const base = { total: 3, entra: 3, google: 0, manquante: 0, erreur: 0, addresses: 3, mxOk: 2, mxToConfirm: 0, mxRefused: 1 }
+  const base = { total: 3, entra: 3, google: 0, manquante: 0, erreur: 0, addresses: 3, mxOk: 2, mxToConfirm: 0, mxRefused: 1, misDeCote: 0, aliasFixable: 0 }
   const cov = (totals: typeof base) => ({ generatedAt: '', totals, warnings: [], rows: [] })
   assert.deepEqual(planChecklistAutoUpdates([], undefined, cov(base)), [])
   assert.deepEqual(planChecklistAutoUpdates([], undefined, cov({ ...base, mxRefused: 0, mxToConfirm: 1 })), [])

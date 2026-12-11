@@ -11,6 +11,10 @@ import {
   buildGoogleIndex,
   evaluateMx,
   findListGroup,
+  buildOuihelpStaffIndex,
+  matchOuihelpStaff,
+  aliasTargetOf,
+  planAliasFixes,
 } from '../modules/domain-cutover/coverage'
 
 const INITIAL = 'onelaservices.onmicrosoft.com'
@@ -132,4 +136,56 @@ test('coverage : groupe Google d\'une liste ONELA (dynamique, partie locale, nom
   })
   // Nom ambigu : pas de rapprochement
   assert.equal(findListGroup({ sourceName: 'Doublon', addresses: ['x@onela.com'] }, index), null)
+})
+
+test('coverage : comptes ONELA de salariés Ouihelp mis de côté (autre domaine que mig.onela.com)', () => {
+  const staff = buildOuihelpStaffIndex([
+    { id: '1', displayName: 'Paul Martin', userPrincipalName: 'paul.martin@ouihelp.fr', mail: 'paul.martin@ouihelp.fr', userType: 'Member' },
+    // Collaborateur ONELA migré : ignoré, il a un compte mig.onela.com
+    { id: '2', displayName: 'Jean Dupont', userPrincipalName: 'jean.dupont@mig.onela.com', mail: 'jean.dupont@ouihelp.fr', userType: 'Member' },
+    // Invité : ignoré
+    { id: '3', displayName: 'Ext Perso', userPrincipalName: 'ext_gmail.com#EXT#@ouihelp.onmicrosoft.com', mail: 'ext@gmail.com', userType: 'Guest' },
+  ])
+  assert.equal(matchOuihelpStaff({ sourceName: 'x', addresses: ['paul.martin@onela.com'] }, staff), 'paul.martin@ouihelp.fr')
+  assert.equal(matchOuihelpStaff({ sourceName: 'Paul MARTIN', addresses: ['pmartin@onela.com'] }, staff), 'paul.martin@ouihelp.fr')
+  assert.equal(matchOuihelpStaff({ sourceName: 'Jean Dupont', addresses: ['jean.dupont@onela.com'] }, staff), null)
+  assert.equal(matchOuihelpStaff({ sourceName: 'Ext Perso', addresses: ['ext@onela.com'] }, staff), null)
+})
+
+test('coverage : alias Google à poser pour les adresses refusées', () => {
+  const index = buildGoogleIndex([
+    { email: 'florian.van-den-bosch@mig.onela.com', aliases: ['fvandenbosch@onela.com'], kind: 'user' },
+    { email: 'old@mig.onela.com', aliases: ['florian.van.den.bosch@onela.com'], suspended: true, kind: 'user' },
+    { email: 'accueil@mig.onela.com', kind: 'group' },
+  ])
+  const row = {
+    sourceKind: 'user' as const,
+    sourceName: 'Florian',
+    sourceUpn: null,
+    sourceEnabled: true,
+    addresses: ['fvandenbosch@onela.com', 'florian.vandenbosch@onela.com', 'florian.van.den.bosch@onela.com'],
+    status: 'entra' as const,
+    target: 'florian.van-den-bosch@mig.onela.com',
+    detail: null,
+    mx: 'refusee' as const,
+    mxTarget: 'florian.van-den-bosch@mig.onela.com',
+    mxRefused: ['florian.vandenbosch@onela.com', 'florian.van.den.bosch@onela.com'],
+  }
+  const aliasTarget = aliasTargetOf(row, index)
+  assert.equal(aliasTarget, 'florian.van-den-bosch@mig.onela.com')
+  const actions = planAliasFixes([{ ...row, aliasTarget }], index)
+  assert.deepEqual(
+    actions.map((a) => [a.address, a.status, a.targetKind]),
+    [
+      ['florian.vandenbosch@onela.com', 'a-poser', 'user'],
+      // Portée par un compte suspendu : Google refuserait l'alias
+      ['florian.van.den.bosch@onela.com', 'ignoree', 'user'],
+    ]
+  )
+  // Groupe retrouvé pour une liste : l'alias va au groupe
+  const list = { ...row, sourceKind: 'group' as const, status: 'google' as const, target: 'accueil@mig.onela.com', mxTarget: null, mxRefused: ['accueil@onela.com'] }
+  const t = aliasTargetOf(list, index)
+  assert.equal(planAliasFixes([{ ...list, aliasTarget: t }], index)[0]?.targetKind, 'group')
+  // Ligne mise de côté : rien
+  assert.equal(aliasTargetOf({ ...row, status: 'mis-de-cote' }, index), null)
 })

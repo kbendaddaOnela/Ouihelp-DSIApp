@@ -1,6 +1,7 @@
 import { apiClient } from '@/lib/api'
 import type {
   DomainCoverage,
+  DomainCoverageAliasResult,
   DomainCutoverInventory,
   DomainCutoverRunsResponse,
   DomainCutoverRunDetail,
@@ -17,6 +18,12 @@ export const domainCutoverApi = {
 
   // Lent (une lecture Google par adresse) : appelé à la demande, jamais en tâche de fond.
   coverage: () => apiClient.get<DomainCoverage>('/domain-cutover/coverage', { timeout: 220_000 }).then((r) => r.data),
+
+  // Pose en alias Google des adresses refusées : dryRun = plan seul
+  coverageAliases: (dryRun: boolean) =>
+    apiClient
+      .post<DomainCoverageAliasResult>('/domain-cutover/coverage/aliases', { dryRun }, { timeout: 300_000 })
+      .then((r) => r.data),
 
   runs: () => apiClient.get<DomainCutoverRunsResponse>('/domain-cutover/runs').then((r) => r.data.runs),
 

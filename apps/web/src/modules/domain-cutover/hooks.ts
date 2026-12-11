@@ -20,6 +20,10 @@ export function useCoverage() {
   })
 }
 
+export function useCoverageAliases() {
+  return useMutation({ mutationFn: domainCutoverApi.coverageAliases })
+}
+
 export function useRuns() {
   return useQuery({
     queryKey: ['domain-cutover-runs'],

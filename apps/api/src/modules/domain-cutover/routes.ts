@@ -9,7 +9,7 @@ import { hasPermission, DOMAIN_CUTOVER_CHECKLIST_IDS } from '@dsi-app/shared'
 import { authMiddleware } from '../../middleware/auth'
 import { loadUserRole, requirePermission } from '../../middleware/rbac'
 import type { RbacVariables } from '../../middleware/rbac'
-import { computeCoverage } from './coverage'
+import { computeCoverage, fixCoverageAliases } from './coverage'
 import { applyAutoChecks, applyQuickAutoChecks, getChecklist, updateChecklistItem } from './checklist'
 import { CUTOVER_DOMAIN, CutoverError, getInventory, getRun, listRuns, removeDomain, startRun } from './service'
 
@@ -37,6 +37,13 @@ domainCutoverRouter.get('/coverage', requirePermission('migration:read'), async 
   const coverage = await computeCoverage()
   await applyAutoChecks({ coverage })
   return c.json(coverage)
+})
+
+// Pose en alias Google des adresses refusées : { dryRun: true } pour le plan seul.
+domainCutoverRouter.post('/coverage/aliases', requirePermission('migration:write'), async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as { dryRun?: unknown }
+  const result = await fixCoverageAliases(body.dryRun !== false, c.get('dbUser').email)
+  return c.json(result)
 })
 
 domainCutoverRouter.get('/runs', requirePermission('migration:read'), async (c) => c.json({ runs: await listRuns() }))

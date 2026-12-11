@@ -14,9 +14,11 @@ export interface DomainCoverageRow {
   /**
    * entra : retrouvé dans Entra Ouihelp en @mig.onela.com (ou @onela.com) — Google suivra par SCIM ;
    * google : absent d'Entra Ouihelp mais présent chez Google (BAL partagée, liste → groupe) ;
-   * manquante : ni l'un ni l'autre, sera rejetée une fois le MX sur Google.
+   * manquante : ni l'un ni l'autre, sera rejetée une fois le MX sur Google ;
+   * mis-de-cote : compte ONELA d'un salarié Ouihelp (créé pour SharePoint ou Ximi), retrouvé dans
+   *   Entra Ouihelp sur un autre domaine que mig.onela.com : à supprimer, hors décompte.
    */
-  status: 'entra' | 'google' | 'manquante' | 'erreur'
+  status: 'entra' | 'google' | 'manquante' | 'erreur' | 'mis-de-cote'
   /** Objet Ouihelp ou Google correspondant */
   target: string | null
   detail: string | null
@@ -33,6 +35,11 @@ export interface DomainCoverageRow {
   mxTarget: string | null
   /** Adresses que Gmail rejettera */
   mxRefused: string[]
+  /**
+   * Compte ou groupe Google qui peut recevoir en alias les adresses refusées (celui qui accepte
+   * déjà une autre adresse de l'objet, ou son compte Ouihelp synchronisé) ; null si inconnu.
+   */
+  aliasTarget: string | null
 }
 
 export interface DomainCoverage {
@@ -48,9 +55,31 @@ export interface DomainCoverage {
     mxOk: number
     mxToConfirm: number
     mxRefused: number
+    /** Comptes ONELA de salariés Ouihelp, hors décompte (ni manquants, ni refusés) */
+    misDeCote: number
+    /** Adresses refusées qu'on peut poser en alias chez Google (aliasTarget connu) */
+    aliasFixable: number
   }
   warnings: string[]
   rows: DomainCoverageRow[]
+}
+
+/** Pose en alias Google des adresses @onela.com refusées (simulation ou exécution). */
+export interface DomainCoverageAliasAction {
+  address: string
+  /** Compte ou groupe Google qui reçoit l'alias */
+  target: string
+  targetKind: 'user' | 'group'
+  sourceName: string
+  status: 'a-poser' | 'posee' | 'deja-presente' | 'ignoree' | 'erreur'
+  detail: string | null
+}
+
+export interface DomainCoverageAliasResult {
+  dryRun: boolean
+  /** Date du contrôle de couverture sur lequel le plan est calculé */
+  coverageAt: string
+  actions: DomainCoverageAliasAction[]
 }
 
 // ── Inventaire / vérification (lecture seule) ────────────────────────────────
