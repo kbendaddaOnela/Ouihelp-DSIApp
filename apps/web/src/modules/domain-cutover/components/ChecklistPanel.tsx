@@ -143,7 +143,8 @@ export function ChecklistPanel({
   const canWrite = usePermission('migration:write')
   const { data, isLoading, error } = useChecklist()
   const byId = useMemo(() => new Map((data ?? []).map((s) => [s.itemId, s])), [data])
-  const [closed, setClosed] = useState<Set<string>>(new Set(['after']))
+  // Toutes les phases sont repliées à l'ouverture : c'est l'utilisateur qui en déplie une.
+  const [open, setOpen] = useState<Set<string>>(new Set())
 
   const all = DOMAIN_CUTOVER_CHECKLIST.flatMap((p) => p.items)
   const doneCount = all.filter((i) => byId.get(i.id)?.done).length
@@ -176,12 +177,12 @@ export function ChecklistPanel({
         <div className="mt-4 flex flex-col gap-3">
           {DOMAIN_CUTOVER_CHECKLIST.map((phase) => {
             const phaseDone = phase.items.filter((i) => byId.get(i.id)?.done).length
-            const isClosed = closed.has(phase.id)
+            const isClosed = !open.has(phase.id)
             return (
               <div key={phase.id} className="overflow-hidden rounded-lg border border-gray-200">
                 <button
                   onClick={() =>
-                    setClosed((prev) => {
+                    setOpen((prev) => {
                       const next = new Set(prev)
                       if (next.has(phase.id)) next.delete(phase.id)
                       else next.add(phase.id)

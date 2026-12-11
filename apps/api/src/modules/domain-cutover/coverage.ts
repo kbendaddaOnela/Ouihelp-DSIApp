@@ -16,18 +16,31 @@
 // basculé (champ mx). L'annuaire Google est chargé en entier (quelques pages), pas adresse par
 // adresse : rapide, et sans risque de quota.
 //
+// Listes de diffusion : le module « Migration des listes de diffusion » pose les adresses
+// @onela.com en alias des groupes Google (groupe dynamique Ouihelp synchronisé, ou groupe créé).
+// Le contrôle relit les alias que ce module vient de poser (la liste Google met plusieurs minutes
+// à les montrer), et pour un groupe ONELA encore refusé, cherche le groupe Google qui lui
+// correspond (groupe dynamique de la table, même partie locale, même nom) : la liste est alors
+// couverte, mais Gmail refusera l'adresse tant que l'alias n'est pas posé, ce que la ligne dit.
+//
 // Lecture seule partout. Les droits Graph ONELA manquants (Group.Read.All, OrgContact.Read.All)
 // ne font pas échouer le contrôle : la source concernée est signalée en avertissement.
 import type { DomainCoverage, DomainCoverageRow } from '@dsi-app/shared'
 import { getMsToken, getOnelaToken, ouihelpCreds } from '../../integrations/microsoft/auth'
-import { getGoogleAccessTokenForUser } from '../../integrations/google/directory'
+import { listAllGoogleGroups, listAllGoogleUsers } from '../../integrations/google/groups'
 import { fetchWithTimeout } from '../../lib/httpClient'
+import { DL_DYNAMIC_GROUPS } from '../distribution-lists/dynamicGroups'
+import {
+  applyPendingChanges,
+  buildGoogleIndex as buildListIndex,
+  normalizeName,
+  type GoogleIndex as ListIndex,
+} from '../distribution-lists/matching'
+import { pendingGoogleChanges } from '../distribution-lists/service'
 
 const GRAPH = 'https://graph.microsoft.com/v1.0'
 const DOMAIN = 'onela.com'
 const MIG_DOMAIN = `${process.env['TRANSITION_DOMAIN_PREFIX'] ?? 'mig'}.${DOMAIN}`
-const SCOPE_DIRECTORY_GROUP = 'https://www.googleapis.com/auth/admin.directory.group'
-const SCOPE_DIRECTORY_USER = 'https://www.googleapis.com/auth/admin.directory.user'
 
 type SourceKind = DomainCoverageRow['sourceKind']
 type AddressRole = 'principale' | 'secondaire' | 'upn'
@@ -201,40 +214,42 @@ export function evaluateMx(
   return { mx: refused.length > 0 ? 'refusee' : toConfirm ? 'a-confirmer' : 'ok', mxTarget: target, mxRefused: refused }
 }
 
-async function listGoogle<T>(scope: string, url: string, key: 'users' | 'groups'): Promise<T[]> {
-  const admin = process.env['GOOGLE_ADMIN_EMAIL']
-  if (!admin) throw new Error('GOOGLE_ADMIN_EMAIL manquant')
-  const token = await getGoogleAccessTokenForUser(admin, scope)
-  const out: T[] = []
-  let pageToken: string | undefined
-  do {
-    const u = new URL(url)
-    if (pageToken) u.searchParams.set('pageToken', pageToken)
-    const res = await fetchWithTimeout(u.toString(), { headers: { Authorization: `Bearer ${token}` } })
-    if (!res.ok) throw new Error(`Annuaire Google (${key}) : HTTP ${res.status} ${(await res.text()).slice(0, 200)}`)
-    const body = (await res.json()) as Partial<Record<'users' | 'groups', T[]>> & { nextPageToken?: string }
-    out.push(...(body[key] ?? []))
-    pageToken = body.nextPageToken
-  } while (pageToken)
-  return out
+/**
+ * Groupe Google d'une liste ONELA dont une adresse est refusée : groupe dynamique Ouihelp de la
+ * table (synchronisé par SCIM), sinon même partie locale, sinon même nom. Null si rien ou ambigu.
+ */
+export function findListGroup(
+  row: { sourceName: string; addresses: string[] },
+  index: ListIndex
+): { email: string; matchedBy: 'groupe-dynamique' | 'partie-locale' | 'nom' } | null {
+  const unique = (entries: ListIndex['groups'] | undefined) => (entries?.length === 1 ? entries[0]!.email : null)
+  const dyn = DL_DYNAMIC_GROUPS.find((m) => row.addresses.includes(m.listEmail.toLowerCase()))
+  if (dyn) {
+    const email = unique(index.groupsByName.get(normalizeName(dyn.ouihelpGroup)))
+    if (email) return { email, matchedBy: 'groupe-dynamique' }
+  }
+  for (const a of row.addresses) {
+    const email = unique(index.groupsByLocalPart.get(localOf(a)))
+    if (email) return { email, matchedBy: 'partie-locale' }
+  }
+  const email = unique(index.groupsByName.get(normalizeName(row.sourceName)))
+  return email ? { email, matchedBy: 'nom' } : null
 }
 
-/** Tous les comptes et groupes Google du client, avec leurs alias. */
-async function loadGoogleDirectory(): Promise<GoogleDirectoryEntry[]> {
-  const base = 'https://admin.googleapis.com/admin/directory/v1'
-  const [users, groups] = await Promise.all([
-    listGoogle<{ primaryEmail: string; aliases?: string[]; nonEditableAliases?: string[]; suspended?: boolean }>(
-      SCOPE_DIRECTORY_USER,
-      `${base}/users?customer=my_customer&maxResults=500&fields=nextPageToken,users(primaryEmail,aliases,nonEditableAliases,suspended)`,
-      'users'
-    ),
-    listGoogle<GoogleDirectoryEntry>(
-      SCOPE_DIRECTORY_GROUP,
-      `${base}/groups?customer=my_customer&maxResults=200&fields=nextPageToken,groups(email,aliases,nonEditableAliases)`,
-      'groups'
-    ),
-  ])
-  return [...users.map((u) => ({ ...u, email: u.primaryEmail })), ...groups]
+const MATCHED_BY: Record<NonNullable<ReturnType<typeof findListGroup>>['matchedBy'], string> = {
+  'groupe-dynamique': 'groupe dynamique Ouihelp',
+  'partie-locale': 'même partie locale',
+  nom: 'même nom',
+}
+
+/** Tous les comptes et groupes Google du client, avec leurs alias et ceux posés à l'instant par l'app. */
+async function loadGoogleDirectory(): Promise<{ entries: GoogleDirectoryEntry[]; lists: ListIndex }> {
+  const [users, rawGroups] = await Promise.all([listAllGoogleUsers(), listAllGoogleGroups()])
+  const groups = applyPendingChanges(rawGroups, pendingGoogleChanges())
+  return {
+    entries: [...users.map((u) => ({ ...u, email: u.primaryEmail })), ...groups],
+    lists: buildListIndex(users, groups),
+  }
 }
 
 /** Contrôle complet, un résultat par objet ONELA qui porte au moins une adresse @onela.com. */
@@ -255,9 +270,9 @@ export async function computeCoverage(): Promise<DomainCoverage> {
     },
   ]
 
-  const [ouihelpObjects, googleEntries] = await Promise.all([loadOuihelpObjects(warnings), loadGoogleDirectory()])
+  const [ouihelpObjects, google] = await Promise.all([loadOuihelpObjects(warnings), loadGoogleDirectory()])
   const index = buildOuihelpIndex(ouihelpObjects)
-  const googleIndex = buildGoogleIndex(googleEntries)
+  const googleIndex = buildGoogleIndex(google.entries)
 
   const pending: Array<Omit<DomainCoverageRow, 'status' | 'target' | 'detail' | 'mx' | 'mxTarget' | 'mxRefused'>> = []
   const seen = new Set<string>()
@@ -291,6 +306,18 @@ export async function computeCoverage(): Promise<DomainCoverage> {
     const mx = evaluateMx(p.addresses, googleIndex)
     const entra = matchOuihelp(p.addresses, index)
     if (entra) return { ...p, ...mx, status: 'entra', target: entra, detail: null }
+    if (mx.mx === 'refusee' && p.sourceKind === 'group') {
+      const list = findListGroup(p, google.lists)
+      if (list) {
+        return {
+          ...p,
+          ...mx,
+          status: 'google',
+          target: list.email,
+          detail: `Groupe Google trouvé (${MATCHED_BY[list.matchedBy]}) : alias à poser dans « Migration listes de diffusion », sinon Gmail refusera.`,
+        }
+      }
+    }
     if (mx.mxTarget) return { ...p, ...mx, status: 'google', target: mx.mxTarget, detail: null }
     return { ...p, ...mx, status: 'manquante', target: null, detail: null }
   })

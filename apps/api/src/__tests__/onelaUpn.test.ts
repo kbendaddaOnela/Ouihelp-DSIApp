@@ -10,6 +10,7 @@ import {
   matchOuihelp,
   buildGoogleIndex,
   evaluateMx,
+  findListGroup,
 } from '../modules/domain-cutover/coverage'
 
 const INITIAL = 'onelaservices.onmicrosoft.com'
@@ -106,4 +107,29 @@ test('MX : Gmail accepte une adresse présente telle quelle chez Google, sinon �
   const mixed = evaluateMx(['jdupont@onela.com', 'inconnu@onela.com'], index)
   assert.equal(mixed.mx, 'refusee')
   assert.deepEqual(mixed.mxRefused, ['inconnu@onela.com'])
+})
+
+test('coverage : groupe Google d\'une liste ONELA (dynamique, partie locale, nom)', async () => {
+  const { buildGoogleIndex: buildListIndex } = await import('../modules/distribution-lists/matching')
+  const index = buildListIndex(
+    [],
+    [
+      { email: 'onela-sg-dyn-dsi@mig.onela.com', name: 'ONELA - SG-DYN-DSI' },
+      { email: 'accueil@mig.onela.com', name: 'Accueil siège' },
+      { email: 'adv-sud-ouest@mig.onela.com', name: 'ADV SUD-OUEST' },
+      { email: 'doublon1@mig.onela.com', name: 'Doublon' },
+      { email: 'doublon2@mig.onela.com', name: 'Doublon' },
+    ]
+  )
+  assert.deepEqual(findListGroup({ sourceName: '.Service DSI', addresses: ['service-dsi@onela.com'] }, index), {
+    email: 'onela-sg-dyn-dsi@mig.onela.com',
+    matchedBy: 'groupe-dynamique',
+  })
+  assert.equal(findListGroup({ sourceName: '.Accueil', addresses: ['accueil@onela.com'] }, index)?.matchedBy, 'partie-locale')
+  assert.deepEqual(findListGroup({ sourceName: '.ADV SUD-OUEST', addresses: ['advregion4@onela.com'] }, index), {
+    email: 'adv-sud-ouest@mig.onela.com',
+    matchedBy: 'nom',
+  })
+  // Nom ambigu : pas de rapprochement
+  assert.equal(findListGroup({ sourceName: 'Doublon', addresses: ['x@onela.com'] }, index), null)
 })

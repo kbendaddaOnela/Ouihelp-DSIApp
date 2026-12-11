@@ -249,11 +249,19 @@ function rememberChange(email: string, change: { createdName?: string; aliases?:
   })
 }
 
-async function loadGoogleIndex(): Promise<GoogleIndex> {
-  const [users, groups] = await Promise.all([listAllGoogleUsers(), listAllGoogleGroups()])
+/**
+ * Alias et groupes posés par l'app depuis moins de 30 min, pas forcément encore visibles dans
+ * la liste des groupes Google. Lu aussi par le contrôle de couverture de la bascule onela.com.
+ */
+export function pendingGoogleChanges(): PendingGroupChange[] {
   const now = Date.now()
   for (const [k, p] of pendingChanges) if (now - p.at > PENDING_TTL_MS) pendingChanges.delete(k)
-  return buildGoogleIndex(users, applyPendingChanges(groups, [...pendingChanges.values()]))
+  return [...pendingChanges.values()]
+}
+
+async function loadGoogleIndex(): Promise<GoogleIndex> {
+  const [users, groups] = await Promise.all([listAllGoogleUsers(), listAllGoogleGroups()])
+  return buildGoogleIndex(users, applyPendingChanges(groups, pendingGoogleChanges()))
 }
 
 // ── Cache d'inventaire ───────────────────────────────────────────────────────
