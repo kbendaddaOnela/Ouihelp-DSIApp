@@ -39,6 +39,7 @@ import type {
   DistributionListSummary,
 } from '@dsi-app/shared'
 import {
+  applyPendingChanges,
   buildGoogleIndex,
   compareMembers,
   feedOf,
@@ -51,6 +52,7 @@ import {
   planMemberCopy,
   resolveMember,
   type GoogleIndex,
+  type PendingGroupChange,
   type OnelaList,
   type RawMember,
 } from './matching'
@@ -231,9 +233,27 @@ async function loadOnelaData(): Promise<OnelaData> {
   return { lists: mailLists, members, membersErrors, dynamic, warnings }
 }
 
+// Changements faits par l'app chez Google, réappliqués sur chaque relecture pendant
+// 30 min : la liste des groupes Google peut mettre plusieurs minutes à les montrer.
+const PENDING_TTL_MS = 30 * 60_000
+const pendingChanges = new Map<string, PendingGroupChange>()
+
+function rememberChange(email: string, change: { createdName?: string; aliases?: string[] }): void {
+  const key = email.toLowerCase()
+  const prev = pendingChanges.get(key)
+  pendingChanges.set(key, {
+    email: key,
+    createdName: change.createdName ?? prev?.createdName ?? null,
+    aliases: [...new Set([...(prev?.aliases ?? []), ...(change.aliases ?? []).map((a) => a.toLowerCase())])],
+    at: Date.now(),
+  })
+}
+
 async function loadGoogleIndex(): Promise<GoogleIndex> {
   const [users, groups] = await Promise.all([listAllGoogleUsers(), listAllGoogleGroups()])
-  return buildGoogleIndex(users, groups)
+  const now = Date.now()
+  for (const [k, p] of pendingChanges) if (now - p.at > PENDING_TTL_MS) pendingChanges.delete(k)
+  return buildGoogleIndex(users, applyPendingChanges(groups, [...pendingChanges.values()]))
 }
 
 // ── Cache d'inventaire ───────────────────────────────────────────────────────
@@ -521,6 +541,7 @@ async function addOnelaAliases(
     }
     const res = await withCreationRetry(() => addGroupAlias(group.email, address))
     ;(res.added ? result.aliasesAdded : result.aliasesAlreadyPresent).push(address)
+    rememberChange(group.email, { aliases: [address] })
   }
 }
 
@@ -607,6 +628,7 @@ export async function createGroupForList(params: {
     description: params.description?.trim() || `Liste de diffusion ONELA migrée (${list.primarySmtpAddress})`,
   })
   result.created = true
+  rememberChange(groupEmail, { createdName: params.name.trim() })
 
   // Qui peut écrire : comme dans Exchange. Une erreur ici ne défait pas la création.
   try {
@@ -744,6 +766,7 @@ export async function entraGroupsToGoogle(
       description: req.description?.trim() || `Membres repris de ${names.join(', ')}`.slice(0, 300),
     })
     result.created = true
+    rememberChange(groupEmail, { createdName: req.name.trim() })
     try {
       await withCreationRetry(() =>
         updateGroupSettings(groupEmail, {

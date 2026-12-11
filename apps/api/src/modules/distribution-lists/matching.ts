@@ -203,6 +203,39 @@ export function buildGoogleIndex(
   return index
 }
 
+/** Changement fait par l'app chez Google, pas encore visible dans la liste des groupes. */
+export interface PendingGroupChange {
+  email: string
+  /** Nom si l'app a créé le groupe (absent de la liste tant que Google ne l'a pas propagé) */
+  createdName: string | null
+  aliases: string[]
+  at: number
+}
+
+/**
+ * `groups.list` de Google est cohérent à terme : un alias ou un groupe tout juste
+ * créé peut manquer plusieurs minutes. On réapplique sur la liste lue les
+ * changements faits par l'app, tant qu'ils sont récents.
+ */
+export function applyPendingChanges<G extends { email: string; name: string; aliases?: string[] }>(
+  groups: G[],
+  pending: PendingGroupChange[],
+): Array<G | { email: string; name: string; aliases: string[] }> {
+  const out: Array<G | { email: string; name: string; aliases: string[] }> = [...groups]
+  for (const p of pending) {
+    const i = out.findIndex((g) => g.email.toLowerCase() === p.email)
+    if (i >= 0) {
+      const g = out[i]!
+      const have = new Set((g.aliases ?? []).map((a) => a.toLowerCase()))
+      const missing = p.aliases.filter((a) => !have.has(a))
+      if (missing.length) out[i] = { ...g, aliases: [...(g.aliases ?? []), ...missing] }
+    } else if (p.createdName) {
+      out.push({ email: p.email, name: p.createdName, aliases: [...p.aliases] })
+    }
+  }
+  return out
+}
+
 /**
  * Rapprochement d'une liste ONELA avec un groupe Google. `target` = groupe Google
  * imposé (celui du groupe dynamique Ouihelp) : c'est lui qui doit porter les

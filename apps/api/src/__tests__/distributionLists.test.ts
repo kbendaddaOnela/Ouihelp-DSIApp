@@ -2,6 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  applyPendingChanges,
   buildGoogleIndex,
   compareMembers,
   feedOf,
@@ -201,4 +202,19 @@ test('groupes Entra : contrôle des sources et du curseur de pagination', () => 
   assert.equal(isSafeGroupsCursor('https://graph.microsoft.com/v1.0/users?$skiptoken=abc'), false)
   assert.equal(isSafeGroupsCursor('http://graph.microsoft.com/v1.0/groups'), false)
   assert.equal(isSafeGroupsCursor('pas une url'), false)
+})
+
+test('changements récents réappliqués tant que Google ne les liste pas', () => {
+  const groups = [{ email: 'Agences@mig.onela.com', name: 'Agences', aliases: ['x@onela.com'] }]
+  const out = applyPendingChanges(groups, [
+    { email: 'agences@mig.onela.com', createdName: null, aliases: ['agences@onela.com', 'x@onela.com'], at: 0 },
+    { email: 'neuf@mig.onela.com', createdName: 'Neuf', aliases: [], at: 0 },
+    { email: 'fantome@mig.onela.com', createdName: null, aliases: ['f@onela.com'], at: 0 },
+  ])
+  assert.deepEqual(out[0]!.aliases, ['x@onela.com', 'agences@onela.com'])
+  assert.equal(out.length, 2)
+  assert.equal(out[1]!.email, 'neuf@mig.onela.com')
+  const index = buildGoogleIndex([], out)
+  assert.equal(index.byAddress.get('agences@onela.com')?.email, 'agences@mig.onela.com')
+  assert.equal(groups[0]!.aliases.length, 1, 'la liste lue n’est pas modifiée')
 })
