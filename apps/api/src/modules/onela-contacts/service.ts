@@ -1,5 +1,5 @@
 // Service annuaire ONELA : parsing CSV + push dans les contacts Google (People API)
-import { getGoogleAccessTokenForUser } from '../../integrations/google/directory'
+import { getGoogleAccessTokenForUser, resolveGooglePrimaryEmail } from '../../integrations/google/directory'
 import { fetchWithTimeout } from '../../lib/httpClient'
 
 const CONTACTS_SCOPE = 'https://www.googleapis.com/auth/contacts'
@@ -177,12 +177,15 @@ export async function pushContactsToUser(
   contacts: ParsedContact[],
   onProgress?: (created: number, total: number) => Promise<void>
 ): Promise<{ created: number; skipped: number; total: number; errors: number }> {
-  const token = await getGoogleAccessTokenForUser(userEmail, CONTACTS_SCOPE)
-  const groupResourceName = await ensureOnelaGroup(userEmail, token)
-  const existing = await listExistingEmails(userEmail, token)
+  // Résoudre l'adresse principale actuelle (cf. bascule onela.com) avant toute
+  // impersonation : l'adresse stockée peut être l'ancienne @mig.onela.com.
+  const account = await resolveGooglePrimaryEmail(userEmail)
+  const token = await getGoogleAccessTokenForUser(account, CONTACTS_SCOPE)
+  const groupResourceName = await ensureOnelaGroup(account, token)
+  const existing = await listExistingEmails(account, token)
 
   // Ne pas se pousser soi-même, et skipper ceux déjà présents
-  const toCreate = contacts.filter((c) => c.email !== userEmail.toLowerCase() && !existing.has(c.email))
+  const toCreate = contacts.filter((c) => c.email !== account.toLowerCase() && !existing.has(c.email))
   const skipped = contacts.length - toCreate.length
 
   let created = 0
@@ -192,7 +195,7 @@ export async function pushContactsToUser(
   for (let i = 0; i < toCreate.length; i += BATCH) {
     const slice = toCreate.slice(i, i + BATCH)
     // Token rafraîchi par chunk au cas où le push dure longtemps
-    const chunkToken = await getGoogleAccessTokenForUser(userEmail, CONTACTS_SCOPE)
+    const chunkToken = await getGoogleAccessTokenForUser(account, CONTACTS_SCOPE)
     const body = {
       contacts: slice.map((c) => ({ contactPerson: buildPerson(c, groupResourceName) })),
       readMask: 'names,emailAddresses',
@@ -209,7 +212,7 @@ export async function pushContactsToUser(
       created += slice.length
     } else {
       errors += slice.length
-      console.warn(`[onela-contacts] batchCreate ${res.status} pour ${userEmail}: ${(await res.text()).slice(0, 200)}`)
+      console.warn(`[onela-contacts] batchCreate ${res.status} pour ${account}: ${(await res.text()).slice(0, 200)}`)
     }
     if (onProgress) await onProgress(created, toCreate.length)
     // Petite tempo pour ne pas saturer People API
@@ -318,7 +321,11 @@ export async function removeContactsFromUser(
   userEmail: string,
   directoryEmails: Set<string>
 ): Promise<{ deleted: number; errors: number; matched: number; groupDeleted: boolean; hadGroup: boolean }> {
-  const token = await getGoogleAccessTokenForUser(userEmail, CONTACTS_SCOPE)
+  // L'adresse stockée en base peut être l'ancienne (@mig.onela.com) : Google ne
+  // la reconnaît plus depuis la bascule de domaine. On résout l'adresse
+  // principale actuelle avant toute impersonation DwD.
+  const account = await resolveGooglePrimaryEmail(userEmail)
+  const token = await getGoogleAccessTokenForUser(account, CONTACTS_SCOPE)
   const groupResourceName = await findOnelaGroup(token)
 
   // Collecte des resourceNames à supprimer (dédoublonnés).
@@ -335,14 +342,14 @@ export async function removeContactsFromUser(
       const g = (await groupRes.json()) as { memberResourceNames?: string[] }
       for (const rn of g.memberResourceNames ?? []) toDelete.add(rn)
     } else {
-      console.warn(`[onela-contacts] getGroupMembers ${groupRes.status} pour ${userEmail}`)
+      console.warn(`[onela-contacts] getGroupMembers ${groupRes.status} pour ${account}`)
     }
   }
 
   // (2) Contacts dont un email figure dans l'annuaire ONELA.
   if (directoryEmails.size > 0) {
-    const self = userEmail.toLowerCase()
-    const connections = await listConnections(userEmail)
+    const self = account.toLowerCase()
+    const connections = await listConnections(account)
     for (const conn of connections) {
       if (conn.emails.some((e) => e !== self && directoryEmails.has(e))) {
         toDelete.add(conn.resourceName)
@@ -359,7 +366,7 @@ export async function removeContactsFromUser(
 
   for (let i = 0; i < resourceNames.length; i += BATCH) {
     const slice = resourceNames.slice(i, i + BATCH)
-    const chunkToken = await getGoogleAccessTokenForUser(userEmail, CONTACTS_SCOPE)
+    const chunkToken = await getGoogleAccessTokenForUser(account, CONTACTS_SCOPE)
     const res = await peopleFetchWithRetry(
       'https://people.googleapis.com/v1/people:batchDeleteContacts',
       {
@@ -373,7 +380,7 @@ export async function removeContactsFromUser(
       deleted += slice.length
     } else {
       errors += slice.length
-      console.warn(`[onela-contacts] batchDelete ${res.status} pour ${userEmail}: ${(await res.text()).slice(0, 200)}`)
+      console.warn(`[onela-contacts] batchDelete ${res.status} pour ${account}: ${(await res.text()).slice(0, 200)}`)
     }
     if (i + BATCH < resourceNames.length) await new Promise((r) => setTimeout(r, 500))
   }
@@ -382,7 +389,7 @@ export async function removeContactsFromUser(
   // les contacts ont déjà été supprimés explicitement ci-dessus.
   let groupDeleted = false
   if (groupResourceName) {
-    const delToken = await getGoogleAccessTokenForUser(userEmail, CONTACTS_SCOPE)
+    const delToken = await getGoogleAccessTokenForUser(account, CONTACTS_SCOPE)
     const delRes = await peopleFetchWithRetry(
       `https://people.googleapis.com/v1/${groupResourceName}`,
       { method: 'DELETE', headers: { Authorization: `Bearer ${delToken}` } },
@@ -391,7 +398,7 @@ export async function removeContactsFromUser(
     if (delRes.ok) {
       groupDeleted = true
     } else {
-      console.warn(`[onela-contacts] deleteGroup ${delRes.status} pour ${userEmail}`)
+      console.warn(`[onela-contacts] deleteGroup ${delRes.status} pour ${account}`)
     }
   }
 

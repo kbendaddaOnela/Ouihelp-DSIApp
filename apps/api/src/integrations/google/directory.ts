@@ -74,6 +74,39 @@ export async function googleUserExists(email: string): Promise<boolean> {
   return res.status === 200
 }
 
+/**
+ * Résout l'adresse principale Google actuelle d'un compte à partir d'une adresse
+ * connue (principale, alias, ou ancienne adresse d'avant une bascule de domaine).
+ *
+ * Indispensable depuis la bascule onela.com : les comptes stockés en base en
+ * `@mig.onela.com` sont désormais `@onela.com` côté Google, et l'impersonation
+ * DwD exige l'adresse exacte que l'annuaire reconnaît — sinon Google renvoie
+ * `invalid_grant / Invalid email or User ID`.
+ *
+ * Stratégie : on interroge l'annuaire sur l'adresse fournie (un alias y est
+ * résolu vers la principale) ; si elle n'existe plus, on tente la variante
+ * `@onela.com`. En dernier recours on renvoie l'adresse d'origine (l'appelant
+ * obtiendra alors une erreur explicite plutôt qu'un comportement silencieux).
+ */
+export async function resolveGooglePrimaryEmail(address: string): Promise<string> {
+  const token = await getGoogleAccessToken()
+  const candidates = [address]
+  const swapped = address.replace(/@mig\.onela\.com$/i, '@onela.com')
+  if (swapped !== address) candidates.push(swapped)
+
+  for (const candidate of candidates) {
+    const res = await fetchWithTimeout(
+      `https://admin.googleapis.com/admin/directory/v1/users/${encodeURIComponent(candidate)}?projection=basic&fields=primaryEmail`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    )
+    if (res.status === 200) {
+      const data = (await res.json()) as { primaryEmail?: string }
+      return data.primaryEmail || candidate
+    }
+  }
+  return address
+}
+
 /** Déplace un utilisateur Google vers une OU donnée (ex: /ONELA) */
 export async function moveUserToOu(userEmail: string, ouPath: string): Promise<void> {
   const token = await getGoogleAccessToken()
