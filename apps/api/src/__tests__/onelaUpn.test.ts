@@ -94,23 +94,28 @@ test('couverture : un objet ONELA est retrouvé dans Entra Ouihelp par sa partie
   assert.equal(matchOuihelp(['autre@onela.com'], index), null)
 })
 
-test('MX : Gmail accepte une adresse présente telle quelle chez Google, sinon à confirmer ou refusée', () => {
+test('compte Google : une adresse de l’objet existe chez Google, telle quelle ou en mig.onela.com', () => {
   const index = buildGoogleIndex([
-    { email: 'jean.dupont@mig.onela.com', aliases: ['jdupont@mig.onela.com'], nonEditableAliases: ['jdupont@onela.com'] },
-    { email: 'marie.martin@mig.onela.com', aliases: ['mmartin@mig.onela.com'] },
+    { email: 'jean.dupont@onela.com', aliases: ['jean.dupont@mig.onela.com'] },
+    { email: 'marie.martin@mig.onela.com' },
     { email: 'paul.old@mig.onela.com', aliases: ['pold@onela.com'], suspended: true },
     { email: 'compta@onela.com' },
   ])
-  assert.deepEqual(evaluateMx(['jdupont@onela.com'], index), { mx: 'ok', mxTarget: 'jean.dupont@mig.onela.com', mxRefused: [] })
-  assert.deepEqual(evaluateMx(['compta@onela.com'], index), { mx: 'ok', mxTarget: 'compta@onela.com', mxRefused: [] })
-  // Présente seulement en mig.onela.com : dépend du domaine alias chez Google
-  assert.equal(evaluateMx(['mmartin@onela.com'], index).mx, 'a-confirmer')
-  // Compte suspendu : Gmail rejette
-  assert.deepEqual(evaluateMx(['pold@onela.com'], index).mxRefused, ['pold@onela.com'])
-  // Une seule adresse inconnue suffit à classer l'objet en refusé
-  const mixed = evaluateMx(['jdupont@onela.com', 'inconnu@onela.com'], index)
-  assert.equal(mixed.mx, 'refusee')
-  assert.deepEqual(mixed.mxRefused, ['inconnu@onela.com'])
+  // pnom absent chez Google, mais prenom.nom existe : le compte existe
+  assert.deepEqual(evaluateMx(['jdupont@onela.com', 'jean.dupont@onela.com'], index), {
+    mx: 'ok',
+    mxTarget: 'jean.dupont@onela.com',
+    mxRefused: [],
+  })
+  assert.equal(evaluateMx(['compta@onela.com'], index).mx, 'ok')
+  // Présent seulement en mig.onela.com : le compte existe
+  assert.equal(evaluateMx(['marie.martin@onela.com'], index).mxTarget, 'marie.martin@mig.onela.com')
+  // Compte suspendu ou introuvable : pas de compte
+  assert.deepEqual(evaluateMx(['pold@onela.com', 'paul.old@onela.com'], index), {
+    mx: 'refusee',
+    mxTarget: null,
+    mxRefused: ['pold@onela.com', 'paul.old@onela.com'],
+  })
 })
 
 test('coverage : groupe Google d\'une liste ONELA (dynamique, partie locale, nom)', async () => {

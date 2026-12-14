@@ -31,9 +31,9 @@ const STATUS_CLS: Record<Status, string> = {
 }
 
 const MX_LABEL: Record<Mx, string> = {
-  ok: 'Acceptée',
+  ok: 'Existe',
   'a-confirmer': 'À confirmer',
-  refusee: 'Refusée',
+  refusee: 'Absent',
 }
 
 const MX_CLS: Record<Mx, string> = {
@@ -64,9 +64,9 @@ function downloadCsv(data: DomainCoverage, rows: DomainCoverageRow[]) {
     'Statut',
     'Correspondance',
     'Détail',
-    'Gmail après bascule MX',
-    'Reçu par (Google)',
-    'Adresses refusées par Gmail',
+    'Compte Google',
+    'Compte Google trouvé',
+    'Adresses cherchées sans résultat',
     'Alias posable sur (Google)',
   ]
   const lines = [
@@ -240,10 +240,10 @@ export function CoveragePanel({ check }: { check: ReturnType<typeof useCoverage>
 
       <p className="mt-2 text-xs text-gray-500">
         Pour chaque objet ONELA portant une adresse @onela.com : cherche la même partie locale en @mig.onela.com dans
-        Entra Ouihelp (Google suivra par SCIM), sinon directement chez Google (BAL partagées, listes). En plus, chaque
-        adresse @onela.com est cherchée telle quelle dans l’annuaire Google : c’est ce que Gmail acceptera une fois
-        le MX basculé. « Refusée » = rejet à l’expéditeur. « À confirmer » = n’existe qu’en @mig.onela.com, acceptée
-        seulement si onela.com est domaine alias de mig.onela.com dans la console Google. « Mis de côté » = compte
+        Entra Ouihelp (Google suivra par SCIM), sinon directement chez Google (BAL partagées, listes). En plus, la
+        colonne « Compte Google » dit si l’objet a un compte Google : une de ses adresses existe chez Google, en
+        @onela.com ou en @mig.onela.com, sur un compte actif. Les anciennes adresses pnom@onela.com ne sont pas
+        exigées : une règle de routage Google s’en charge. « Mis de côté » = compte
         ONELA d’un salarié Ouihelp (accès SharePoint / Ximi), retrouvé dans Entra Ouihelp sur un autre domaine que
         mig.onela.com : à supprimer, hors décompte. Compter une à deux minutes.
       </p>
@@ -279,7 +279,7 @@ export function CoveragePanel({ check }: { check: ReturnType<typeof useCoverage>
             >
               {data.totals.manquante} manquants
             </Chip>
-            <span className="ml-1 text-gray-400">Gmail :</span>
+            <span className="ml-1 text-gray-400">Compte Google :</span>
             <Chip
               active={filter === 'mx-refusee'}
               onClick={() => setFilter('mx-refusee')}
@@ -288,19 +288,10 @@ export function CoveragePanel({ check }: { check: ReturnType<typeof useCoverage>
                 data.totals.mxRefused > 0 ? 'bg-red-50 text-red-700 hover:bg-red-100' : 'bg-emerald-50 text-emerald-700'
               )}
             >
-              {data.totals.mxRefused} refusés
-            </Chip>
-            <Chip
-              active={filter === 'mx-a-confirmer'}
-              onClick={() => setFilter('mx-a-confirmer')}
-              className={
-                data.totals.mxToConfirm > 0 ? 'bg-amber-50 text-amber-700 hover:bg-amber-100' : 'bg-emerald-50 text-emerald-700'
-              }
-            >
-              {data.totals.mxToConfirm} à confirmer
+              {data.totals.mxRefused} absents
             </Chip>
             <Chip active={filter === 'mx-ok'} onClick={() => setFilter('mx-ok')} className="bg-emerald-50 text-emerald-700 hover:bg-emerald-100">
-              {data.totals.mxOk} acceptés
+              {data.totals.mxOk} existants
             </Chip>
             {data.totals.misDeCote > 0 && (
               <Chip
@@ -322,7 +313,7 @@ export function CoveragePanel({ check }: { check: ReturnType<typeof useCoverage>
             </label>
           </div>
 
-          {canWrite && (data.totals.aliasFixable > 0 || data.totals.mxRefused > 0) && (
+          {canWrite && data.totals.aliasFixable > 0 && (
             <AliasFix data={data} onDone={() => check.mutate()} />
           )}
 
@@ -339,7 +330,7 @@ export function CoveragePanel({ check }: { check: ReturnType<typeof useCoverage>
                   <th className="px-2 py-1 font-medium">Objet ONELA</th>
                   <th className="px-2 py-1 font-medium">Adresses @onela.com</th>
                   <th className="px-2 py-1 font-medium">Statut</th>
-                  <th className="px-2 py-1 font-medium">Gmail après bascule</th>
+                  <th className="px-2 py-1 font-medium">Compte Google</th>
                 </tr>
               </thead>
               <tbody>
@@ -366,10 +357,7 @@ export function CoveragePanel({ check }: { check: ReturnType<typeof useCoverage>
                     </td>
                     <td className={cn('px-2 py-1', MX_CLS[r.mx])}>
                       {MX_LABEL[r.mx]}
-                      {r.mxRefused.length > 0 && (
-                        <span className="block font-mono text-red-600">{r.mxRefused.join(' ')}</span>
-                      )}
-                      {r.mx !== 'refusee' && r.mxTarget && <span className="block font-mono text-gray-500">{r.mxTarget}</span>}
+                      {r.mxTarget && <span className="block font-mono text-gray-500">{r.mxTarget}</span>}
                     </td>
                   </tr>
                 ))}

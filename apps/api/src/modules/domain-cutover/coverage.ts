@@ -11,17 +11,16 @@
 //      des BAL partagées et des listes, migrées en groupes Google hors SCIM.
 //   3. Sinon : manquant.
 //
-// Indépendamment, chaque adresse @onela.com est cherchée telle quelle dans l'annuaire Google
-// (comptes, groupes, alias, alias de domaine) : c'est ce que Gmail acceptera une fois le MX
-// basculé (champ mx). L'annuaire Google est chargé en entier (quelques pages), pas adresse par
-// adresse : rapide, et sans risque de quota.
+// Indépendamment, on vérifie que l'objet a un compte Google (champ mx) : une de ses adresses
+// @onela.com existe chez Google, telle quelle ou en @mig.onela.com. L'annuaire Google est chargé
+// en entier (quelques pages), pas adresse par adresse : rapide, et sans risque de quota.
 //
 // Listes de diffusion : le module « Migration des listes de diffusion » pose les adresses
 // @onela.com en alias des groupes Google (groupe dynamique Ouihelp synchronisé, ou groupe créé).
 // Le contrôle relit les alias que ce module vient de poser (la liste Google met plusieurs minutes
 // à les montrer), et pour un groupe ONELA encore refusé, cherche le groupe Google qui lui
 // correspond (groupe dynamique de la table, même partie locale, même nom) : la liste est alors
-// couverte, mais Gmail refusera l'adresse tant que l'alias n'est pas posé, ce que la ligne dit.
+// couverte et son compte Google existe ; la ligne signale l'alias encore à poser.
 //
 // Comptes ONELA de salariés Ouihelp : certains collaborateurs Ouihelp ont un compte ONELA, créé
 // pour leur donner accès à SharePoint ou à Ximi. Un objet ONELA manquant dont la partie locale ou
@@ -252,32 +251,23 @@ export function buildGoogleIndex(entries: GoogleDirectoryEntry[]): Map<string, G
 }
 
 /**
- * Acceptation par Gmail des adresses @onela.com d'un objet. Une adresse absente telle quelle mais
- * présente en @mig.onela.com n'est acceptée que si onela.com est un domaine alias de mig.onela.com
- * chez Google : « à confirmer ».
+ * Compte Google de l'objet : une de ses adresses @onela.com existe chez Google (compte, alias ou
+ * groupe actif), telle quelle ou en @mig.onela.com. Seule l'existence compte : depuis la bascule,
+ * le SCIM pousse prenom.nom@onela.com et les anciennes adresses pnom@onela.com sont prises en
+ * charge par une règle de routage Google, pas par des alias. `mxRefused` ne liste les adresses
+ * que si aucun compte n'est trouvé.
  */
 export function evaluateMx(
   addresses: string[],
   index: Map<string, GoogleRecipient>
 ): Pick<DomainCoverageRow, 'mx' | 'mxTarget' | 'mxRefused'> {
-  let target: string | null = null
-  let toConfirm = false
-  const refused: string[] = []
   for (const a of addresses) {
-    const exact = index.get(a.toLowerCase())
-    if (exact && !exact.suspended) {
-      target ??= exact.target
-      continue
+    for (const key of [a.toLowerCase(), `${localOf(a)}@${MIG_DOMAIN}`]) {
+      const hit = index.get(key)
+      if (hit && !hit.suspended) return { mx: 'ok', mxTarget: hit.target, mxRefused: [] }
     }
-    const viaMig = index.get(`${localOf(a)}@${MIG_DOMAIN}`)
-    if (!exact && viaMig && !viaMig.suspended) {
-      target ??= viaMig.target
-      toConfirm = true
-      continue
-    }
-    refused.push(a)
   }
-  return { mx: refused.length > 0 ? 'refusee' : toConfirm ? 'a-confirmer' : 'ok', mxTarget: target, mxRefused: refused }
+  return { mx: 'refusee', mxTarget: null, mxRefused: [...addresses] }
 }
 
 /**
@@ -445,10 +435,12 @@ export async function computeCoverage(): Promise<DomainCoverage> {
       if (list) {
         return {
           ...p,
-          ...mx,
+          mx: 'ok',
+          mxTarget: list.email,
+          mxRefused: [],
           status: 'google',
           target: list.email,
-          detail: `Groupe Google trouvé (${MATCHED_BY[list.matchedBy]}) : alias à poser dans « Migration listes de diffusion », sinon Gmail refusera.`,
+          detail: `Groupe Google trouvé (${MATCHED_BY[list.matchedBy]}), sans l’adresse @onela.com en alias : à poser dans « Migration listes de diffusion ».`,
         }
       }
     }
@@ -473,20 +465,14 @@ export async function computeCoverage(): Promise<DomainCoverage> {
 
   const mxOk = counted.filter((r) => r.mx === 'ok').length
   if (counted.length > 0 && mxOk === 0) {
-    warnings.push(
-      'Aucune adresse @onela.com n’existe telle quelle chez Google : onela.com ne semble pas encore déclaré dans la console Google (domaine alias ou secondaire). Ne pas basculer le MX.'
-    )
-  } else if (counted.some((r) => r.mx === 'a-confirmer')) {
-    warnings.push(
-      'Certaines adresses n’existent chez Google qu’en @mig.onela.com : elles ne seront acceptées que si onela.com est domaine alias de mig.onela.com (console Google → Domaines).'
-    )
+    warnings.push('Aucun objet ONELA n’a de compte Google : annuaire Google mal lu ou onela.com absent de la console Google.')
   }
 
-  // Ce que Gmail refusera d'abord, puis les manquants Entra, puis le reste
+  // Sans compte Google d'abord, puis les manquants Entra, puis le reste
   const rank = (r: DomainCoverageRow) =>
     r.status === 'mis-de-cote'
       ? 10
-      : (r.mx === 'refusee' ? 0 : r.mx === 'a-confirmer' ? 2 : 4) + (r.status === 'manquante' || r.status === 'erreur' ? 0 : 1)
+      : (r.mx === 'refusee' ? 0 : 4) + (r.status === 'manquante' || r.status === 'erreur' ? 0 : 1)
   rows.sort((a, b) => rank(a) - rank(b) || a.addresses[0]!.localeCompare(b.addresses[0]!))
 
   const totals = {

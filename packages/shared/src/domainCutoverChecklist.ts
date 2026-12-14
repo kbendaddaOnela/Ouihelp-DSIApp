@@ -52,7 +52,7 @@ export const DOMAIN_CUTOVER_CHECKLIST: ChecklistPhase[] = [
   {
     id: 'prep',
     title: '1. Préparer',
-    dates: 'du 02 au 09/12',
+    dates: 'du 02 au 11/12',
     note: 'Rien de visible pour les utilisateurs.',
     items: [
       {
@@ -66,6 +66,7 @@ export const DOMAIN_CUTOVER_CHECKLIST: ChecklistPhase[] = [
         id: 'prep-sync',
         title: 'Désactiver la synchro Entra Connect',
         where: ['Entra Connect', 'Entra ONELA'],
+        when: 'ven. 11/12',
         detail:
           'Conversion des objets en comptes cloud : jusqu’à 72 h. Aucun impact sur les PC hybrides (session par l’AD). Ensuite, un mot de passe changé dans l’AD ne remonte plus dans Entra ONELA.',
         auto: 'sync-off',
@@ -81,10 +82,10 @@ export const DOMAIN_CUTOVER_CHECKLIST: ChecklistPhase[] = [
       },
       {
         id: 'prep-coverage',
-        title: 'Contrôle de couverture : 0 objet manquant, Gmail accepte toutes les adresses',
+        title: 'Contrôle de couverture : 0 objet manquant, chaque objet a son compte Google',
         where: ['DSI App'],
         detail:
-          'Module Bascule onela.com → Lancer le contrôle. Chaque objet ONELA doit exister dans Entra Ouihelp (@mig.onela.com) ou chez Google, et chacune de ses adresses @onela.com doit exister telle quelle dans l’annuaire Google (sinon Gmail la rejettera après la bascule du MX).',
+          'Module Bascule onela.com → Lancer le contrôle. Chaque objet ONELA doit exister dans Entra Ouihelp (@mig.onela.com) ou chez Google, et avoir un compte Google actif (une de ses adresses en @onela.com ou @mig.onela.com). Les anciennes adresses pnom@onela.com ne sont pas exigées : une règle de routage Google s’en charge.',
         auto: 'coverage-zero',
         critical: true,
       },
@@ -96,10 +97,10 @@ export const DOMAIN_CUTOVER_CHECKLIST: ChecklistPhase[] = [
       },
       {
         id: 'prep-pnom-aliases',
-        title: 'Anciennes adresses pnom@onela.com présentes en alias Google',
+        title: 'Anciennes adresses pnom@onela.com reçues chez Google',
         where: ['Console Google'],
         detail:
-          'Le SCIM Entra → Google ne pousse a priori que l’adresse principale : une ancienne adresse (AREGOUFFRE@onela.com) ne reçoit chez Google que si l’alias existe. À confirmer.',
+          'Le SCIM pousse prenom.nom@onela.com, sans les anciennes adresses. Une règle de routage Google redirige pnom@onela.com : tester une ancienne adresse depuis une boîte externe.',
       },
       {
         id: 'prep-subdomain',
@@ -186,7 +187,7 @@ export const DOMAIN_CUTOVER_CHECKLIST: ChecklistPhase[] = [
         id: 'prep-go',
         title: 'Go / no-go',
         where: ['DSI'],
-        when: 'mer. 09/12, 16 h',
+        when: 'avant la bascule MX',
         detail:
           'Couverture à 0 manquant, DKIM actif, TTL à 300 s depuis plus de 24 h, synchro coupée (ou conversion en cours), accès DNS testé. Un critère manquant : on décale la bascule MX, pas l’échéance du 15/12.',
         critical: true,
@@ -196,14 +197,14 @@ export const DOMAIN_CUTOVER_CHECKLIST: ChecklistPhase[] = [
   {
     id: 'mx',
     title: '2. Basculer le MX vers Google',
-    dates: 'jeudi 10/12, 18 h',
-    note: 'Réversible : remettre l’ancien MX, possible jusqu’au lundi 14/12. Les redirections Exchange sont encore en place, aucun mail perdu.',
+    dates: 'samedi 12/12, 13 h 20',
+    note: 'Fait le samedi 12/12 à 13 h 20. Réversible jusqu’au renommage du mardi 15/12, 11 h 30. Les redirections Exchange sont encore en place, aucun mail perdu.',
     items: [
       {
         id: 'mx-switch',
         title: 'MX onela.com → smtp.google.com (priorité 1)',
         where: ['DNS'],
-        when: '18 h 00',
+        when: 'sam. 12/12, 13 h 20',
         detail: 'Supprimer onela-com.mail.protection.outlook.com. Contrôle : dig MX onela.com sur deux résolveurs publics.',
         critical: true,
       },
@@ -211,7 +212,7 @@ export const DOMAIN_CUTOVER_CHECKLIST: ChecklistPhase[] = [
         id: 'mx-tests',
         title: 'Tests de réception depuis une boîte externe',
         where: ['Gmail'],
-        when: '18 h 15',
+        when: 'sam. 12/12',
         detail:
           'Ancienne adresse (pnom@), nouveau format (prenom.nom@), une BAL partagée, une liste, un nouvel arrivant, une adresse inconnue (doit arriver dans la boîte DSI).',
       },
@@ -219,21 +220,30 @@ export const DOMAIN_CUTOVER_CHECKLIST: ChecklistPhase[] = [
         id: 'mx-routing-off',
         title: 'ONELA_ROUTING_ENABLED=false',
         where: ['Azure App Service'],
-        when: '18 h 30',
+        when: 'lun. 14/12',
         detail: 'Redémarre le conteneur. Créer un compte de test : l’étape 3 « Routage ONELA » doit être « sautée ».',
       },
       {
         id: 'mx-trace',
         title: 'Trace des messages Exchange ONELA',
         where: ['Exchange ONELA'],
-        when: 'ven. 11/12',
-        detail: 'L’entrant externe tombe à zéro en quelques heures.',
+        when: 'lun. 14/12',
+        detail:
+          'L’entrant externe tombe à zéro. Ce qui arrive encore vient des copieurs (scan-…@onela.com), des notifications Teams ONELA ou d’une règle Google.',
+      },
+      {
+        id: 'mx-dual-off',
+        title: 'Règle Google « Dual delivery → Exchange ONELA » désactivée',
+        where: ['Console Google'],
+        when: 'lun. 14/12',
+        detail:
+          'Gmail → Paramètres → Routage. Elle copiait chaque mail reçu vers Exchange ONELA. Après le retrait du domaine, supprimer aussi l’hôte « Exchange ONELA ».',
       },
       {
         id: 'mx-catchall-watch',
         title: 'Relever la boîte « destinataires inconnus » deux fois par jour',
         where: ['Console Google'],
-        when: 'du 11 au 14/12',
+        when: 'du 12 au 15/12',
         detail: 'Chaque adresse trouvée devient un alias ou un groupe.',
       },
     ],
@@ -241,25 +251,28 @@ export const DOMAIN_CUTOVER_CHECKLIST: ChecklistPhase[] = [
   {
     id: 'domain',
     title: '3. Déplacer le domaine vers Ouihelp',
-    dates: 'lundi 14/12',
-    note: 'Point de non-retour : l’exécution du renommage. Mardi 15/12 : marge.',
+    dates: 'mardi 15/12, 11 h 30',
+    note: 'Lundi 14/12 : vérifications (inventaire, contrôle, simulation). Mardi 15/12 à 11 h 30 : renommage puis retrait, point de non-retour.',
     items: [
       {
         id: 'domain-inventory',
         title: 'Inventaire : synchro coupée, plus de sous-domaine, références lisibles',
         where: ['DSI App'],
+        when: 'lun. 14/12',
         auto: 'inventory-clean',
       },
       {
         id: 'domain-simulation',
         title: 'Nouvelle simulation relue',
         where: ['DSI App'],
+        when: 'lun. 14/12',
         detail: 'Filtres « Erreur » et « À la main ».',
       },
       {
         id: 'domain-execute',
         title: 'Exécution du renommage',
         where: ['DSI App'],
+        when: 'mar. 15/12, 11 h 30',
         detail:
           'Admin, taper onela.com pour confirmer. UPN, 2 min de réplication, Exchange (nouvelle adresse principale, adresses @onela.com retirées, MailUsers de routage supprimés), purge de la corbeille Entra.',
         critical: true,
@@ -282,6 +295,7 @@ export const DOMAIN_CUTOVER_CHECKLIST: ChecklistPhase[] = [
         id: 'domain-remove',
         title: 'Retirer onela.com du tenant ONELA',
         where: ['DSI App'],
+        when: 'mar. 15/12, après vérification',
         detail: 'Admin, confirmation tapée. Le serveur refait la vérification avant d’appeler Microsoft.',
         auto: 'domain-removed',
         critical: true,
@@ -290,6 +304,7 @@ export const DOMAIN_CUTOVER_CHECKLIST: ChecklistPhase[] = [
         id: 'domain-add-ouihelp',
         title: 'Ajouter onela.com dans Entra Ouihelp',
         where: ['Entra Ouihelp', 'DNS'],
+        when: 'mar. 15/12',
         detail: 'Domaines personnalisés → publier le TXT MS=… → vérifier. mig.onela.com devient son sous-domaine.',
         critical: true,
       },
@@ -297,6 +312,7 @@ export const DOMAIN_CUTOVER_CHECKLIST: ChecklistPhase[] = [
         id: 'domain-dns-cleanup',
         title: 'Nettoyer le DNS',
         where: ['DNS'],
+        when: 'mar. 15/12',
         detail:
           'Supprimer l’ancien MS= d’ONELA, autodiscover, selector1/2._domainkey ; retirer include:spf.protection.outlook.com du SPF. Garder enterpriseregistration et enterpriseenrollment.',
       },
@@ -304,7 +320,8 @@ export const DOMAIN_CUTOVER_CHECKLIST: ChecklistPhase[] = [
         id: 'domain-tests',
         title: 'Tests de réception et d’envoi',
         where: ['Gmail'],
-        detail: 'Comme le 10/12, plus un envoi Gmail → boîte externe : SPF, DKIM et DMARC à « pass » dans les en-têtes.',
+        when: 'mar. 15/12',
+        detail: 'Comme le 12/12, plus un envoi Gmail → boîte externe : SPF, DKIM et DMARC à « pass » dans les en-têtes.',
       },
     ],
   },
@@ -386,14 +403,13 @@ export function evaluateChecklistAuto(
     if (!cov) return null
     const t = cov.totals
     const left = t.manquante + t.erreur
-    // Ce que Gmail refusera une fois le MX basculé, et ce qui dépend d'un réglage non vérifiable
     const gmail = (t.mxRefused ?? 0) + (t.mxToConfirm ?? 0)
     if (left > 0) return { ok: false, label: `Contrôle : ${left} manquant(s) ou en erreur` }
-    if ((t.mxRefused ?? 0) > 0) return { ok: false, label: `Contrôle : ${t.mxRefused} objet(s) que Gmail refusera` }
+    if ((t.mxRefused ?? 0) > 0) return { ok: false, label: `Contrôle : ${t.mxRefused} objet(s) sans compte Google` }
     if (gmail > 0) return { ok: false, label: `Contrôle : ${t.mxToConfirm} objet(s) à confirmer chez Google` }
     // Un avertissement (annuaire Ouihelp ou Google mal lu) empêche de conclure
     if (cov.warnings.length > 0) return { ok: false, label: 'Contrôle : 0 manquant, mais avec des avertissements' }
-    return { ok: true, label: 'Contrôle : 0 manquant, Gmail accepte toutes les adresses' }
+    return { ok: true, label: 'Contrôle : 0 manquant, chaque objet a son compte Google' }
   }
   if (!inv) return null
   switch (check) {
