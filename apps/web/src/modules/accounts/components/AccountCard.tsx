@@ -26,7 +26,7 @@ const STEPS: Array<{ key: keyof AccountCreationRecord; label: string }> = [
   { key: 'stepLicense', label: '5. Licence Google' },
   { key: 'stepNewFormat', label: '6. Alias' },
   { key: 'stepSendAs', label: '7. Send-as' },
-  { key: 'stepContactsOnela', label: '8. Contacts + listes de diffusion' },
+  { key: 'stepContactsOnela', label: '8. Listes de diffusion' },
   { key: 'stepDelegations', label: '9. Délégations' },
 ]
 
