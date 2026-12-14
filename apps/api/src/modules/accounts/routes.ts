@@ -10,6 +10,7 @@ import { accountCreations, agencies } from './schema'
 import { provisionBackground, finalizeGoogleBackground, parseDelegateMailboxes } from './provisioning'
 import { searchGohUsers } from '../../integrations/microsoft/tenantDirectory'
 import { assignLicense, skuDisplayName } from '../../integrations/google/licensing'
+import { resolveGooglePrimaryEmail } from '../../integrations/google/directory'
 import { sharedMigrations } from '../shared-mailbox/schema'
 import { buildRoutingAddress, removeOnelaRouting } from './onelaRoutingService'
 import type {
@@ -380,7 +381,7 @@ accountsRouter.post('/:id/assign-license', requirePermission('accounts:write'), 
   }).where(eq(accountCreations.id, id))
 
   try {
-    await assignLicense(row.gohUpn, productId, skuId)
+    await assignLicense(await resolveGooglePrimaryEmail(row.gohUpn), productId, skuId)
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
     await db.update(accountCreations).set({ stepLicense: 'error', licenseError: msg }).where(eq(accountCreations.id, id))

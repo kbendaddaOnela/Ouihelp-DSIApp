@@ -89,12 +89,24 @@ export async function googleUserExists(email: string): Promise<boolean> {
  * obtiendra alors une erreur explicite plutôt qu'un comportement silencieux).
  */
 export async function resolveGooglePrimaryEmail(address: string): Promise<string> {
-  const token = await getGoogleAccessToken()
-  const candidates = [address]
   const swapped = address.replace(/@mig\.onela\.com$/i, '@onela.com')
-  if (swapped !== address) candidates.push(swapped)
+  const candidates = swapped !== address ? [address, swapped] : [address]
+  try {
+    return (await findGooglePrimaryEmail(candidates)) ?? address
+  } catch {
+    return address
+  }
+}
 
-  for (const candidate of candidates) {
+/**
+ * Cherche un compte Google à partir de plusieurs adresses possibles (principale
+ * ou alias) et renvoie son adresse principale actuelle, ou null si aucune
+ * n'existe dans l'annuaire. Lève une erreur sur une réponse autre que 200/404
+ * (ne pas confondre une panne avec un compte absent).
+ */
+export async function findGooglePrimaryEmail(candidates: string[]): Promise<string | null> {
+  const token = await getGoogleAccessToken()
+  for (const candidate of [...new Set(candidates.map((c) => c.trim()).filter(Boolean))]) {
     const res = await fetchWithTimeout(
       `https://admin.googleapis.com/admin/directory/v1/users/${encodeURIComponent(candidate)}?projection=basic&fields=primaryEmail`,
       { headers: { Authorization: `Bearer ${token}` } }
@@ -103,8 +115,11 @@ export async function resolveGooglePrimaryEmail(address: string): Promise<string
       const data = (await res.json()) as { primaryEmail?: string }
       return data.primaryEmail || candidate
     }
+    if (res.status !== 404) {
+      throw new Error(`Google lookup ${candidate} (${res.status}): ${(await res.text()).slice(0, 200)}`)
+    }
   }
-  return address
+  return null
 }
 
 /** Déplace un utilisateur Google vers une OU donnée (ex: /ONELA) */
