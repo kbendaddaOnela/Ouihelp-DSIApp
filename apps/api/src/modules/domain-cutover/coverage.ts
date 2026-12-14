@@ -81,6 +81,33 @@ export const looseKey = (a: string) =>
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[^a-z0-9]/g, '')
 
+/**
+ * Clé de nom complet, ordre des mots ignoré (« Grace KOLOKO » = « KOLOKO Grace »). Dernier recours
+ * quand aucune adresse ne correspond : ONELA gkoloko@, Google grace.koloko@. Null si moins de
+ * deux mots (un nom seul rapprocherait n'importe qui).
+ */
+export function nameKey(name: string | null | undefined): string | null {
+  if (!name) return null
+  const words = name
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean)
+  return words.length < 2 ? null : `=${words.sort().join(' ')}`
+}
+
+/** Ajoute une clé à un index ; deux valeurs différentes sur la même clé la rendent ambiguë (retirée). */
+function setUnique<T>(index: Map<string, T>, ambiguous: Set<string>, key: string, value: T, same: (a: T, b: T) => boolean): void {
+  if (ambiguous.has(key)) return
+  const prev = index.get(key)
+  if (prev === undefined) index.set(key, value)
+  else if (!same(prev, value)) {
+    ambiguous.add(key)
+    index.delete(key)
+  }
+}
+
 /** L'adresse est-elle exactement sur onela.com (pas mig.onela.com, pas un autre domaine) ? */
 export function isOnelaComAddress(address: string): boolean {
   const at = address.lastIndexOf('@')
@@ -128,28 +155,25 @@ export function buildOuihelpIndex(objects: DirectoryObject[]): Map<string, strin
       if (!a || !a.includes('@') || !domains.has(domainOf(a))) continue
       if (!index.has(localOf(a))) index.set(localOf(a), label)
       // Clé tolérante : deux objets différents sur la même clé → ambiguë, ignorée
-      const k = looseKey(a)
-      if (ambiguous.has(k)) continue
-      const prev = index.get(k)
-      if (prev === undefined) index.set(k, label)
-      else if (prev !== label) {
-        ambiguous.add(k)
-        index.delete(k)
-      }
+      setUnique(index, ambiguous, looseKey(a), label, (x, y) => x === y)
     }
+    // Nom complet, utilisateurs seulement (les groupes ont leur propre rapprochement)
+    const nk = o.userPrincipalName ? nameKey(o.displayName) : null
+    if (nk) setUnique(index, ambiguous, nk, label, (x, y) => x === y)
   }
   return index
 }
 
-/** Premier objet Ouihelp qui porte la partie locale d'une des adresses ONELA (exacte, sinon tolérante). */
-export function matchOuihelp(addresses: string[], index: Map<string, string>): string | null {
+/** Premier objet Ouihelp qui porte la partie locale d'une des adresses ONELA (exacte, sinon tolérante), sinon même nom (utilisateurs). */
+export function matchOuihelp(addresses: string[], index: Map<string, string>, name?: string | null): string | null {
   for (const key of [localOf, looseKey]) {
     for (const a of addresses) {
       const hit = index.get(key(a))
       if (hit) return hit
     }
   }
-  return null
+  const nk = nameKey(name)
+  return (nk && index.get(nk)) || null
 }
 
 async function listAll(token: string, path: string, headers?: Record<string, string>): Promise<DirectoryObject[]> {
@@ -249,6 +273,8 @@ export interface GoogleDirectoryEntry {
   nonEditableAliases?: string[] | null
   suspended?: boolean | null
   kind?: 'user' | 'group'
+  /** Nom complet (comptes utilisateurs) */
+  fullName?: string | null
 }
 
 export interface GoogleRecipient {
@@ -286,20 +312,24 @@ export function buildGoogleIndex(entries: GoogleDirectoryEntry[]): Map<string, G
         index.delete(k)
       }
     }
+    const nk = e.kind !== 'group' ? nameKey(e.fullName) : null
+    if (nk && !suspended) setUnique(index, ambiguous, nk, { target, suspended, kind: 'user' }, (x, y) => x.target === y.target)
   }
   return index
 }
 
 /**
  * Compte Google de l'objet : une de ses adresses @onela.com existe chez Google (compte, alias ou
- * groupe actif), telle quelle, en @mig.onela.com, ou à tirets et points près. Seule l'existence compte : depuis la bascule,
+ * groupe actif), telle quelle, en @mig.onela.com, ou à tirets et points près ; sinon un compte
+ * Google actif au même nom (utilisateurs). Seule l'existence compte : depuis la bascule,
  * le SCIM pousse prenom.nom@onela.com et les anciennes adresses pnom@onela.com sont prises en
  * charge par une règle de routage Google, pas par des alias. `mxRefused` ne liste les adresses
  * que si aucun compte n'est trouvé.
  */
 export function evaluateMx(
   addresses: string[],
-  index: Map<string, GoogleRecipient>
+  index: Map<string, GoogleRecipient>,
+  name?: string | null
 ): Pick<DomainCoverageRow, 'mx' | 'mxTarget' | 'mxRefused'> {
   for (const keyOf of [(a: string) => a.toLowerCase(), (a: string) => `${localOf(a)}@${MIG_DOMAIN}`, looseKey]) {
     for (const a of addresses) {
@@ -307,6 +337,9 @@ export function evaluateMx(
       if (hit && !hit.suspended) return { mx: 'ok', mxTarget: hit.target, mxRefused: [] }
     }
   }
+  const nk = nameKey(name)
+  const byName = nk ? index.get(nk) : undefined
+  if (byName && !byName.suspended) return { mx: 'ok', mxTarget: byName.target, mxRefused: [] }
   return { mx: 'refusee', mxTarget: null, mxRefused: [...addresses] }
 }
 
@@ -344,7 +377,7 @@ async function loadGoogleDirectory(): Promise<{ entries: GoogleDirectoryEntry[];
   const groups = applyPendingChanges(rawGroups, pendingGoogleChanges())
   return {
     entries: [
-      ...users.map((u) => ({ ...u, email: u.primaryEmail, kind: 'user' as const })),
+      ...users.map((u) => ({ ...u, email: u.primaryEmail, kind: 'user' as const, fullName: u.name?.fullName ?? null })),
       ...groups.map((g) => ({ ...g, kind: 'group' as const })),
     ],
     lists: buildListIndex(users, groups),
@@ -467,8 +500,10 @@ export async function computeCoverage(): Promise<DomainCoverage> {
   }
 
   const classify = (p: (typeof pending)[number]): Omit<DomainCoverageRow, 'aliasTarget'> => {
-    const mx = evaluateMx(p.addresses, googleIndex)
-    const entra = matchOuihelp(p.addresses, index)
+    // Nom : utilisateurs seulement (un groupe ONELA et un compte Google homonymes ne sont pas le même objet)
+    const name = p.sourceKind === 'user' ? p.sourceName : null
+    const mx = evaluateMx(p.addresses, googleIndex, name)
+    const entra = matchOuihelp(p.addresses, index, name)
     if (entra) return { ...p, ...mx, status: 'entra', target: entra, detail: null }
     if (mx.mx === 'refusee' && p.sourceKind === 'group') {
       const list = findListGroup(p, google.lists)

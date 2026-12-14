@@ -8,6 +8,7 @@ import {
   onelaComAddressesOf,
   buildOuihelpIndex,
   matchOuihelp,
+  nameKey,
   buildGoogleIndex,
   evaluateMx,
   findListGroup,
@@ -211,4 +212,26 @@ test('rapprochement tolérant : tirets, points et accents ignorés, clé ambigu�
   ])
   assert.equal(evaluateMx(['mahmed@onela.com', 'mahamat.lamine.ahmed@onela.com'], google).mxTarget, 'mahamat-lamine.ahmed@onela.com')
   assert.equal(evaluateMx(['hélène.dupré@onela.com'], google).mx, 'ok')
+})
+
+test('rapprochement par nom complet en dernier recours (utilisateurs)', () => {
+  const google = buildGoogleIndex([
+    { email: 'grace.koloko@onela.com', fullName: 'Grace KOLOKO', kind: 'user' },
+    { email: 'a.durand@onela.com', fullName: 'Anne Durand', kind: 'user' },
+    { email: 'anne.durand2@onela.com', fullName: 'Anne DURAND', kind: 'user' },
+    { email: 'old@onela.com', fullName: 'Paul Vieux', kind: 'user', suspended: true },
+  ])
+  assert.equal(evaluateMx(['gkoloko@onela.com'], google, 'KOLOKO Grace').mxTarget, 'grace.koloko@onela.com')
+  // Sans nom (groupes), pas de rapprochement par nom
+  assert.equal(evaluateMx(['gkoloko@onela.com'], google).mx, 'refusee')
+  // Homonymes : ambigu, ignoré ; compte suspendu : ignoré
+  assert.equal(evaluateMx(['anned@onela.com'], google, 'Anne Durand').mx, 'refusee')
+  assert.equal(evaluateMx(['pvieux@onela.com'], google, 'Paul Vieux').mx, 'refusee')
+  // Un seul mot : jamais rapproché
+  assert.equal(nameKey('Accueil'), null)
+
+  const ouihelp = buildOuihelpIndex([
+    { id: '1', userPrincipalName: 'grace.koloko@mig.onela.com', displayName: 'Grace KOLOKO' },
+  ])
+  assert.equal(matchOuihelp(['gkoloko@onela.com'], ouihelp, 'Grace KOLOKO'), 'grace.koloko@mig.onela.com')
 })
