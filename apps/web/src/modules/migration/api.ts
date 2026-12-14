@@ -207,6 +207,12 @@ export const migrationApi = {
     apiClient
       .delete<{ message: string; deleted: number; errors: number; matched: number; groupDeleted: boolean; hadGroup: boolean }>(`/onela-contacts/push/${migrationId}`)
       .then((r) => r.data),
+
+  // Intègre les listes de diffusion ONELA (libellé « Listes de diffusion ONELA ») dans le compte du user.
+  pushDistributionLists: (migrationId: string) =>
+    apiClient
+      .post<{ message: string; total: number }>(`/onela-contacts/distribution-lists/push/${migrationId}`)
+      .then((r) => r.data),
 }
 
 export const onelaContactsApi = {
@@ -221,6 +227,10 @@ export const onelaContactsApi = {
   // Retire les contacts ONELA de TOUS les comptes migrés (arrière-plan). Irréversible.
   removeAll: () =>
     apiClient.post<{ message: string; accounts: number }>('/onela-contacts/remove-all').then((r) => r.data),
+
+  // Intègre les listes de diffusion ONELA sur TOUS les comptes migrés (arrière-plan).
+  pushDistributionListsAll: () =>
+    apiClient.post<{ message: string; accounts: number }>('/onela-contacts/distribution-lists/push-all').then((r) => r.data),
 }
 
 export interface MigrationStats {

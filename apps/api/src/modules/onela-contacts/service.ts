@@ -1,9 +1,11 @@
 // Service annuaire ONELA : parsing CSV + push dans les contacts Google (People API)
 import { getGoogleAccessTokenForUser, resolveGooglePrimaryEmail } from '../../integrations/google/directory'
 import { fetchWithTimeout } from '../../lib/httpClient'
+import { DL_DYNAMIC_GROUPS } from '../distribution-lists/dynamicGroups'
 
 const CONTACTS_SCOPE = 'https://www.googleapis.com/auth/contacts'
 const ONELA_GROUP_NAME = 'ONELA'
+const DISTRIBUTION_LISTS_GROUP_NAME = 'Listes de diffusion ONELA'
 
 export interface ParsedContact {
   givenName: string | null
@@ -92,8 +94,8 @@ interface GooglePerson {
   emailAddresses?: Array<{ value?: string }>
 }
 
-/** Récupère (ou crée) le groupe de contacts "ONELA" dans le compte du user. */
-async function ensureOnelaGroup(userEmail: string, token: string): Promise<string> {
+/** Récupère (ou crée) un groupe de contacts (libellé) dans le compte du user. */
+async function ensureGroup(token: string, groupName: string): Promise<string> {
   // Lister les groupes existants
   const listRes = await fetchWithTimeout(
     'https://people.googleapis.com/v1/contactGroups?pageSize=200',
@@ -102,7 +104,7 @@ async function ensureOnelaGroup(userEmail: string, token: string): Promise<strin
   if (listRes.ok) {
     const data = (await listRes.json()) as { contactGroups?: Array<{ resourceName: string; name: string; formattedName?: string }> }
     const existing = data.contactGroups?.find(
-      (g) => g.name === ONELA_GROUP_NAME || g.formattedName === ONELA_GROUP_NAME
+      (g) => g.name === groupName || g.formattedName === groupName
     )
     if (existing) return existing.resourceName
   }
@@ -113,11 +115,11 @@ async function ensureOnelaGroup(userEmail: string, token: string): Promise<strin
     {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ contactGroup: { name: ONELA_GROUP_NAME } }),
+      body: JSON.stringify({ contactGroup: { name: groupName } }),
     }
   )
   if (!createRes.ok) {
-    throw new Error(`Création groupe ONELA échouée (${createRes.status}): ${(await createRes.text()).slice(0, 300)}`)
+    throw new Error(`Création groupe « ${groupName} » échouée (${createRes.status}): ${(await createRes.text()).slice(0, 300)}`)
   }
   const created = (await createRes.json()) as { resourceName: string }
   return created.resourceName
@@ -167,21 +169,22 @@ function buildPerson(c: ParsedContact, groupResourceName: string) {
 }
 
 /**
- * Pousse l'annuaire ONELA dans les contacts Google du user (impersonation).
- * - Crée/récupère le groupe "ONELA"
+ * Pousse une liste de contacts dans les contacts Google du user (impersonation).
+ * - Crée/récupère le groupe (libellé) `groupName` (défaut "ONELA")
  * - Skippe les contacts dont l'email existe déjà chez le user (idempotent)
  * - Crée le reste par batch de 200 (people:batchCreateContacts)
  */
 export async function pushContactsToUser(
   userEmail: string,
   contacts: ParsedContact[],
-  onProgress?: (created: number, total: number) => Promise<void>
+  onProgress?: (created: number, total: number) => Promise<void>,
+  groupName: string = ONELA_GROUP_NAME
 ): Promise<{ created: number; skipped: number; total: number; errors: number }> {
   // Résoudre l'adresse principale actuelle (cf. bascule onela.com) avant toute
   // impersonation : l'adresse stockée peut être l'ancienne @mig.onela.com.
   const account = await resolveGooglePrimaryEmail(userEmail)
   const token = await getGoogleAccessTokenForUser(account, CONTACTS_SCOPE)
-  const groupResourceName = await ensureOnelaGroup(account, token)
+  const groupResourceName = await ensureGroup(token, groupName)
   const existing = await listExistingEmails(account, token)
 
   // Ne pas se pousser soi-même, et skipper ceux déjà présents
@@ -220,6 +223,41 @@ export async function pushContactsToUser(
   }
 
   return { created, skipped, total: contacts.length, errors }
+}
+
+// ── Listes de diffusion ONELA → contacts Google ──────────────────────────────
+
+/**
+ * Construit les contacts à partir de la table figée des listes de diffusion
+ * (`DL_DYNAMIC_GROUPS`) : nom affiché = nom de la liste sans le « . » de tête,
+ * email = l'adresse @onela.com (l'alias posé sur le groupe Google). Dédoublonné
+ * par email.
+ */
+export function getDistributionListContacts(): ParsedContact[] {
+  const byEmail = new Map<string, ParsedContact>()
+  for (const g of DL_DYNAMIC_GROUPS) {
+    const email = g.listEmail.trim().toLowerCase()
+    if (!email.includes('@')) continue
+    byEmail.set(email, {
+      givenName: g.listName.replace(/^\.+/, '').trim() || email,
+      familyName: null,
+      organization: 'ONELA',
+      title: 'Liste de diffusion',
+      email,
+      phone: null,
+    })
+  }
+  return [...byEmail.values()]
+}
+
+/**
+ * Pousse les listes de diffusion ONELA dans les contacts Google du user, sous le
+ * libellé dédié « Listes de diffusion ONELA » (séparé de l'annuaire « ONELA »).
+ */
+export async function pushDistributionListsToUser(
+  userEmail: string
+): Promise<{ created: number; skipped: number; total: number; errors: number }> {
+  return pushContactsToUser(userEmail, getDistributionListContacts(), undefined, DISTRIBUTION_LISTS_GROUP_NAME)
 }
 
 // ── Suppression (undo du push) ──────────────────────────────────────────────

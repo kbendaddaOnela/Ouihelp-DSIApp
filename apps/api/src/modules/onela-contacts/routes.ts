@@ -7,7 +7,7 @@ import { loadUserRole, requirePermission } from '../../middleware/rbac'
 import type { RbacVariables } from '../../middleware/rbac'
 import { onelaContacts } from './schema'
 import { migrations } from '../migration/schema'
-import { parseOnelaCsv, pushContactsToUser, removeContactsFromUser, type ParsedContact } from './service'
+import { parseOnelaCsv, pushContactsToUser, removeContactsFromUser, pushDistributionListsToUser, getDistributionListContacts, type ParsedContact } from './service'
 
 export const onelaContactsRouter = new Hono<{ Variables: RbacVariables }>()
 
@@ -91,6 +91,62 @@ onelaContactsRouter.post('/push/:migrationId', requirePermission('migration:writ
   })().catch(() => { /* already logged */ })
 
   return c.json({ message: `Intégration de ${contacts.length} contacts ONELA lancée pour ${gohUpn}`, total: contacts.length }, 202)
+})
+
+// ── Pousser les listes de diffusion ONELA dans les contacts d'un user ─────────
+// Libellé dédié « Listes de diffusion ONELA ». Background (quelques dizaines de contacts).
+onelaContactsRouter.post('/distribution-lists/push/:migrationId', requirePermission('migration:write'), async (c) => {
+  const db = getDb()
+  const [mig] = await db.select().from(migrations).where(eq(migrations.id, c.req.param('migrationId')))
+  if (!mig) return c.json({ error: 'Migration introuvable' }, 404)
+  if (!mig.gohUpn) return c.json({ error: 'Pas de compte Google associé' }, 400)
+  const gohUpn = mig.gohUpn
+
+  ;(async () => {
+    try {
+      const r = await pushDistributionListsToUser(gohUpn)
+      console.log(`[onela-contacts] push LD ${gohUpn}: ${r.created} créés, ${r.skipped} déjà présents, ${r.errors} erreurs sur ${r.total}`)
+    } catch (err) {
+      console.error(`[onela-contacts] push LD ${gohUpn} échoué:`, err instanceof Error ? err.message : String(err))
+    }
+  })().catch(() => { /* already logged */ })
+
+  const total = getDistributionListContacts().length
+  return c.json({ message: `Intégration de ${total} listes de diffusion lancée pour ${gohUpn}`, total }, 202)
+})
+
+// ── Pousser les listes de diffusion sur TOUS les comptes migrés (masse) ────────
+onelaContactsRouter.post('/distribution-lists/push-all', requirePermission('migration:write'), async (c) => {
+  const db = getDb()
+  const rows = await db
+    .select({ gohUpn: migrations.gohUpn })
+    .from(migrations)
+    .where(isNotNull(migrations.gohUpn))
+
+  const upns = [...new Set(rows.map((r) => r.gohUpn).filter((u): u is string => !!u))]
+  if (upns.length === 0) {
+    return c.json({ error: 'Aucun compte Google associé' }, 400)
+  }
+
+  ;(async () => {
+    let totalCreated = 0
+    let accountsTouched = 0
+    let accountsErrored = 0
+    for (const upn of upns) {
+      try {
+        const r = await pushDistributionListsToUser(upn)
+        totalCreated += r.created
+        accountsTouched++
+      } catch (err) {
+        accountsErrored++
+        console.error(`[onela-contacts] push-all LD ${upn} échoué:`, err instanceof Error ? err.message : String(err))
+      }
+      await new Promise((r) => setTimeout(r, 300))
+    }
+    console.log(`[onela-contacts] push-all LD terminé : ${totalCreated} contacts créés sur ${accountsTouched}/${upns.length} comptes (${accountsErrored} en erreur)`)
+  })().catch(() => { /* already logged */ })
+
+  return c.json({ message: `Intégration des listes de diffusion lancée sur ${upns.length} compte(s) — traitement en arrière-plan.`, accounts: upns.length }, 202)
 })
 
 // ── Retirer les contacts ONELA d'un user (undo du push) ───────────────────────

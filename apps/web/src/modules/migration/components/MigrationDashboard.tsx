@@ -184,6 +184,7 @@ export function MigrationDashboard() {
   const [onelaImportMsg, setOnelaImportMsg] = useState<string | null>(null)
   const [isImportingOnela, setIsImportingOnela] = useState(false)
   const [isRemovingOnelaAll, setIsRemovingOnelaAll] = useState(false)
+  const [isPushingDLAll, setIsPushingDLAll] = useState(false)
 
   const hasData = stats && stats.totals.total > 0
   const { confirm, alert } = useConfirm()
@@ -249,6 +250,30 @@ export function MigrationDashboard() {
       setOnelaImportMsg(`Erreur : ${apiErr || (err instanceof Error ? err.message : String(err))}`)
     } finally {
       setIsRemovingOnelaAll(false)
+    }
+  }
+
+  async function handlePushDistributionListsAll() {
+    const r = await confirm({
+      title: 'Intégrer les listes de diffusion (tous les comptes)',
+      message:
+        `Ajouter les listes de diffusion ONELA dans les contacts Google de TOUS les comptes migrés ?\n\n` +
+        `Pour chaque compte, les adresses des listes (ex. « RS SUD EST » → rs-sud-est@onela.com) ` +
+        `seront ajoutées sous le libellé « Listes de diffusion ONELA ». Les contacts déjà présents ` +
+        `ne sont pas dupliqués. Le traitement se fait en arrière-plan.`,
+      confirmLabel: 'Intégrer partout',
+    })
+    if (!r.confirmed) return
+    setIsPushingDLAll(true)
+    setOnelaImportMsg(null)
+    try {
+      const res = await onelaContactsApi.pushDistributionListsAll()
+      setOnelaImportMsg(res.message)
+    } catch (err: unknown) {
+      const apiErr = (err as { response?: { data?: { error?: string } } })?.response?.data?.error
+      setOnelaImportMsg(`Erreur : ${apiErr || (err instanceof Error ? err.message : String(err))}`)
+    } finally {
+      setIsPushingDLAll(false)
     }
   }
 
@@ -400,6 +425,15 @@ export function MigrationDashboard() {
             {isImportingOnela ? 'Import…' : 'Importer annuaire ONELA'}
           </button>
           <input ref={onelaFileRef} type="file" accept=".csv,.txt" className="hidden" onChange={handleOnelaFile} />
+          <button
+            onClick={handlePushDistributionListsAll}
+            disabled={isPushingDLAll}
+            className="flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-medium text-sky-700 hover:bg-sky-100 disabled:opacity-60"
+            title="Ajoute les listes de diffusion ONELA (libellé « Listes de diffusion ONELA ») dans les contacts de tous les comptes migrés"
+          >
+            <Users className="h-3 w-3" />
+            {isPushingDLAll ? 'Intégration…' : 'Intégrer listes de diffusion (tous)'}
+          </button>
           <button
             onClick={handleRemoveOnelaAll}
             disabled={isRemovingOnelaAll}

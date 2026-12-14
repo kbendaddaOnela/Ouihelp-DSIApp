@@ -82,6 +82,7 @@ function MigrationCardInner({ m, defaultExpanded = false }: { m: MigrationRecord
   const [onelaContactsMsg, setOnelaContactsMsg] = useState<string | null>(null)
   const [isPushingOnela, setIsPushingOnela] = useState(false)
   const [isRemovingOnela, setIsRemovingOnela] = useState(false)
+  const [isPushingDL, setIsPushingDL] = useState(false)
   const [isResumingFull, setIsResumingFull] = useState(false)
   const [isSendingCreds, setIsSendingCreds] = useState(false)
   const [sendCredsMsg, setSendCredsMsg] = useState<string | null>(null)
@@ -206,6 +207,30 @@ function MigrationCardInner({ m, defaultExpanded = false }: { m: MigrationRecord
       setOnelaContactsMsg(apiErr || (err instanceof Error ? err.message : 'Erreur inconnue'))
     } finally {
       setIsRemovingOnela(false)
+    }
+  }
+
+  const handlePushDistributionLists = async () => {
+    const r = await confirm({
+      title: 'Intégrer les listes de diffusion',
+      message:
+        `Ajouter les listes de diffusion ONELA dans les contacts Google de ${m.gohUpn} ?\n\n` +
+        `Les adresses des listes (ex. « RS SUD EST » → rs-sud-est@onela.com) seront ajoutées ` +
+        `sous le libellé « Listes de diffusion ONELA », pour pouvoir les retrouver par leur nom. ` +
+        `Les contacts déjà présents ne seront pas dupliqués.`,
+      confirmLabel: 'Intégrer',
+    })
+    if (!r.confirmed) return
+    setIsPushingDL(true)
+    setOnelaContactsMsg(null)
+    try {
+      const res = await migrationApi.pushDistributionLists(m.id)
+      setOnelaContactsMsg(`${res.message} (${res.total} listes) — l'ajout se fait en arrière-plan.`)
+    } catch (err: unknown) {
+      const apiErr = (err as { response?: { data?: { error?: string } } })?.response?.data?.error
+      setOnelaContactsMsg(apiErr || (err instanceof Error ? err.message : 'Erreur inconnue'))
+    } finally {
+      setIsPushingDL(false)
     }
   }
 
@@ -575,7 +600,7 @@ function MigrationCardInner({ m, defaultExpanded = false }: { m: MigrationRecord
       <div className="flex flex-wrap items-center gap-2">
         <button
           onClick={handlePushOnelaContacts}
-          disabled={isPushingOnela || isRemovingOnela || !m.gohUpn}
+          disabled={isPushingOnela || isRemovingOnela || isPushingDL || !m.gohUpn}
           title={!m.gohUpn ? 'Compte Google requis' : 'Ajoute l\'annuaire ONELA dans les contacts Google du user'}
           className="flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-2 py-1.5 text-xs font-medium text-sky-700 hover:bg-sky-100 disabled:opacity-60"
         >
@@ -583,8 +608,17 @@ function MigrationCardInner({ m, defaultExpanded = false }: { m: MigrationRecord
           {isPushingOnela ? 'Lancement…' : 'Intégrer les contacts ONELA'}
         </button>
         <button
+          onClick={handlePushDistributionLists}
+          disabled={isPushingOnela || isRemovingOnela || isPushingDL || !m.gohUpn}
+          title={!m.gohUpn ? 'Compte Google requis' : 'Ajoute les listes de diffusion ONELA (libellé « Listes de diffusion ONELA ») dans les contacts Google du user'}
+          className="flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-2 py-1.5 text-xs font-medium text-sky-700 hover:bg-sky-100 disabled:opacity-60"
+        >
+          <Users className={cn('h-3.5 w-3.5', isPushingDL && 'animate-pulse')} />
+          {isPushingDL ? 'Lancement…' : 'Intégrer les listes de diffusion'}
+        </button>
+        <button
           onClick={handleRemoveOnelaContacts}
-          disabled={isPushingOnela || isRemovingOnela || !m.gohUpn}
+          disabled={isPushingOnela || isRemovingOnela || isPushingDL || !m.gohUpn}
           title={!m.gohUpn ? 'Compte Google requis' : 'Supprime les contacts libellés « ONELA » du compte Google du user (irréversible)'}
           className="flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-2 py-1.5 text-xs font-medium text-red-700 hover:bg-red-100 disabled:opacity-60"
         >
