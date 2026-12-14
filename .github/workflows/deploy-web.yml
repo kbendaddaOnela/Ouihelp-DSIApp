@@ -7,13 +7,13 @@ on:
       - 'apps/web/**'
       - 'packages/shared/**'
       - '.github/workflows/deploy-web.yml'
-  pull_request:
-    types: [opened, synchronize, reopened, closed]
-    branches: [main]
+  workflow_dispatch:
 
-# Évite les déploiements concurrents sur la même cible (prod main ou un PR donné)
+# Plus de prévisualisations de PR (14/12/2026) : elles saturaient les 3 environnements
+# de l'offre Free et entraient en concurrence avec le déploiement de production
+# (déploiements bloqués côté Azure). Seul main est déployé, un à la fois.
 concurrency:
-  group: deploy-web-${{ github.event_name == 'pull_request' && github.event.number || 'main' }}
+  group: deploy-web-main
   cancel-in-progress: false
 
 jobs:
@@ -36,7 +36,6 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Build web
-        if: github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.action != 'closed')
         run: pnpm --filter @dsi-app/web build
         env:
           VITE_AZURE_CLIENT_ID: ${{ secrets.VITE_AZURE_CLIENT_ID }}
@@ -51,7 +50,7 @@ jobs:
         with:
           azure_static_web_apps_api_token: ${{ secrets.AZURE_STATIC_WEB_APPS_API_TOKEN }}
           repo_token: ${{ secrets.GITHUB_TOKEN }}
-          action: ${{ github.event_name == 'pull_request' && github.event.action == 'closed' && 'close' || 'upload' }}
+          action: 'upload'
           app_location: 'apps/web/dist'
           output_location: ''
           skip_app_build: true
