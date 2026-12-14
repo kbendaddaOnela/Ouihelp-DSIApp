@@ -227,17 +227,29 @@ export async function pushContactsToUser(
 
 // ── Listes de diffusion ONELA → contacts Google ──────────────────────────────
 
+// Ajustements manuels de la liste de contacts poussée (demande opérateur, 14/12/2026),
+// appliqués uniquement ici (la table DL_DYNAMIC_GROUPS reste la vérité pour l'alias
+// et le rapprochement du module distribution-lists) :
+//  - certaines listes ont une adresse « mémorisable » différente de l'alias historique ;
+//  - certaines listes ne doivent pas apparaître comme contact.
+const DL_CONTACT_EMAIL_OVERRIDES: Record<string, string> = {
+  'service-dsi@onela.com': 'dsi@onela.com',
+}
+const DL_CONTACT_EXCLUDE = new Set<string>(['siege@onela.com'])
+
 /**
  * Construit les contacts à partir de la table figée des listes de diffusion
  * (`DL_DYNAMIC_GROUPS`) : nom affiché = nom de la liste sans le « . » de tête,
- * email = l'adresse @onela.com (l'alias posé sur le groupe Google). Dédoublonné
- * par email.
+ * email = l'adresse @onela.com (l'alias posé sur le groupe Google). Applique les
+ * overrides/exclusions ci-dessus, puis dédoublonne par email.
  */
 export function getDistributionListContacts(): ParsedContact[] {
   const byEmail = new Map<string, ParsedContact>()
   for (const g of DL_DYNAMIC_GROUPS) {
-    const email = g.listEmail.trim().toLowerCase()
-    if (!email.includes('@')) continue
+    const raw = g.listEmail.trim().toLowerCase()
+    if (!raw.includes('@')) continue
+    if (DL_CONTACT_EXCLUDE.has(raw)) continue
+    const email = DL_CONTACT_EMAIL_OVERRIDES[raw] ?? raw
     byEmail.set(email, {
       givenName: g.listName.replace(/^\.+/, '').trim() || email,
       familyName: null,
