@@ -4,7 +4,7 @@ import { eq } from 'drizzle-orm'
 import { getDb } from '../../db/index'
 import { accountCreations } from './schema'
 import { createGohUser, setGohUserAttributes, setGohUserManager, checkGohUserExists } from '../../integrations/microsoft/tenantDirectory'
-import { googleUserExists, moveUserToOu, addGoogleAlias } from '../../integrations/google/directory'
+import { findGooglePrimaryEmail, resolveGooglePrimaryEmail, moveUserToOu, addGoogleAlias } from '../../integrations/google/directory'
 import { ensureSendAs, setSendAsAsDefault } from '../../integrations/google/gmailSettings'
 import { ensureGmailDelegate } from '../../integrations/google/users'
 import { assignLicense, skuDisplayName } from '../../integrations/google/licensing'
@@ -181,30 +181,40 @@ export async function finalizeGoogleBackground(id: string) {
   if (!row) return
 
   const ouPath = process.env['GOOGLE_ONELA_OU_PATH'] ?? '/onela.com'
-  const gohUpn = row.gohUpn
   const onelaUpn = row.onelaUpn
+  // Depuis la bascule onela.com (déc. 2026), le SCIM Ouihelp crée le compte Google
+  // directement en @onela.com : on le cherche sous l'adresse mig ET l'adresse
+  // onela.com, puis toutes les étapes suivantes visent son adresse principale réelle.
+  const candidates = [row.gohUpn, onelaUpn]
+  let gohUpn = row.gohUpn
 
   // 1. Attendre que le compte remonte dans Google (SCIM, 5-40 min)
   if (row.stepGoogleProvision !== 'success') {
     await db.update(accountCreations).set({ stepGoogleProvision: 'running' }).where(eq(accountCreations.id, id))
-    let provisioned = false
+    let found: string | null = null
     for (let attempt = 0; attempt < SCIM_MAX_ATTEMPTS; attempt++) {
       try {
-        if (await googleUserExists(gohUpn)) { provisioned = true; break }
+        found = await findGooglePrimaryEmail(candidates)
+        if (found) break
       } catch (err) {
         console.warn(`[accounts] ${id} check-google échec (tentative ${attempt + 1}):`, err instanceof Error ? err.message : String(err))
       }
       await new Promise((r) => setTimeout(r, SCIM_POLL_INTERVAL_MS))
     }
-    if (!provisioned) {
+    if (!found) {
       await db.update(accountCreations).set({
         stepGoogleProvision: 'error',
-        errorDetails: `Compte ${gohUpn} toujours absent de Google après ~${SCIM_MAX_ATTEMPTS} min — relance "Finaliser sur Google" plus tard.`,
+        errorDetails: `Compte absent de Google après ~${SCIM_MAX_ATTEMPTS} min (cherché : ${candidates.join(', ')}) — vérifie que l'utilisateur est bien dans le périmètre du SCIM Ouihelp, puis relance « Terminer la création ».`,
       }).where(eq(accountCreations.id, id))
       return
     }
+    gohUpn = found
     await db.update(accountCreations).set({ stepGoogleProvision: 'success', errorDetails: null }).where(eq(accountCreations.id, id))
+  } else {
+    // Reprise : on résout l'adresse principale actuelle (mig → onela.com si besoin).
+    gohUpn = (await findGooglePrimaryEmail(candidates).catch(() => null)) ?? row.gohUpn
   }
+  console.log(`[accounts] ${id} compte Google: ${gohUpn}`)
 
   // 2. Bascule sur l'OU /onela.com
   if (row.stepOuMove !== 'success') {
@@ -252,7 +262,10 @@ export async function finalizeGoogleBackground(id: string) {
   if (row.stepNewFormat !== 'success') {
     await db.update(accountCreations).set({ stepNewFormat: 'running' }).where(eq(accountCreations.id, id))
     try {
-      await addGoogleAlias(gohUpn, onelaUpn) // 409 (déjà présent) ignoré côté service
+      // Compte déjà en @onela.com (SCIM post-bascule) : l'adresse est la principale, pas d'alias à poser.
+      if (gohUpn.toLowerCase() !== onelaUpn.toLowerCase()) {
+        await addGoogleAlias(gohUpn, onelaUpn) // 409 (déjà présent) ignoré côté service
+      }
       await db.update(accountCreations).set({ stepNewFormat: 'success', errorDetails: null }).where(eq(accountCreations.id, id))
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
@@ -351,7 +364,9 @@ export async function finalizeGoogleBackground(id: string) {
           let lastErr: unknown = null
           for (let attempt = 0; attempt < 5 && !done; attempt++) {
             try {
-              const r = await ensureGmailDelegate(mailbox, gohUpn)
+              // La boîte partagée stockée peut encore être en @mig.onela.com (périmée depuis la bascule).
+              const mailboxPrimary = await resolveGooglePrimaryEmail(mailbox)
+              const r = await ensureGmailDelegate(mailboxPrimary, gohUpn)
               console.log(`[accounts] ${id} délégation ${gohUpn} sur ${mailbox}: ${r.created ? 'créée' : 'déjà présente'}${r.verificationStatus ? ` (${r.verificationStatus})` : ''}`)
               done = true
             } catch (dErr) {
