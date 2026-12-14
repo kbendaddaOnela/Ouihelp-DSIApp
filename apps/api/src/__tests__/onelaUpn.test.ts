@@ -194,3 +194,21 @@ test('coverage : alias Google à poser pour les adresses refusées', () => {
   // Ligne mise de côté : rien
   assert.equal(aliasTargetOf({ ...row, status: 'mis-de-cote' }, index), null)
 })
+
+test('rapprochement tolérant : tirets, points et accents ignorés, clé ambiguë écartée', () => {
+  const ouihelp = buildOuihelpIndex([
+    { id: '1', userPrincipalName: 'mahamat-lamine.ahmed@mig.onela.com' },
+    { id: '2', userPrincipalName: 'jean.martin@mig.onela.com' },
+    { id: '3', userPrincipalName: 'jeanmartin@mig.onela.com' },
+  ])
+  assert.equal(matchOuihelp(['mahmed@onela.com', 'mahamat.lamine.ahmed@onela.com'], ouihelp), 'mahamat-lamine.ahmed@mig.onela.com')
+  // Clé partagée par deux comptes différents : pas de rapprochement tolérant
+  assert.equal(matchOuihelp(['jean-martin@onela.com'], ouihelp), null)
+
+  const google = buildGoogleIndex([
+    { email: 'mahamat-lamine.ahmed@onela.com' },
+    { email: 'helene.dupre@onela.com' },
+  ])
+  assert.equal(evaluateMx(['mahmed@onela.com', 'mahamat.lamine.ahmed@onela.com'], google).mxTarget, 'mahamat-lamine.ahmed@onela.com')
+  assert.equal(evaluateMx(['hélène.dupré@onela.com'], google).mx, 'ok')
+})

@@ -70,6 +70,16 @@ interface DirectoryObject {
 
 const domainOf = (a: string) => a.slice(a.lastIndexOf('@') + 1).toLowerCase()
 const localOf = (a: string) => a.slice(0, a.lastIndexOf('@')).toLowerCase()
+/**
+ * Clé de rapprochement tolérante : partie locale sans accents ni séparateurs. ONELA écrit
+ * mahamat.lamine.ahmed, Ouihelp mahamat-lamine.ahmed : même personne, même clé.
+ */
+export const looseKey = (a: string) =>
+  '~' +
+  localOf(a)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]/g, '')
 
 /** L'adresse est-elle exactement sur onela.com (pas mig.onela.com, pas un autre domaine) ? */
 export function isOnelaComAddress(address: string): boolean {
@@ -109,6 +119,7 @@ export function onelaComAddressesOf(
  */
 export function buildOuihelpIndex(objects: DirectoryObject[]): Map<string, string> {
   const index = new Map<string, string>()
+  const ambiguous = new Set<string>()
   const domains = new Set([MIG_DOMAIN, DOMAIN])
   for (const o of objects) {
     const label = o.userPrincipalName ?? o.mail ?? o.displayName ?? o.id
@@ -116,16 +127,27 @@ export function buildOuihelpIndex(objects: DirectoryObject[]): Map<string, strin
     for (const a of addrs) {
       if (!a || !a.includes('@') || !domains.has(domainOf(a))) continue
       if (!index.has(localOf(a))) index.set(localOf(a), label)
+      // Clé tolérante : deux objets différents sur la même clé → ambiguë, ignorée
+      const k = looseKey(a)
+      if (ambiguous.has(k)) continue
+      const prev = index.get(k)
+      if (prev === undefined) index.set(k, label)
+      else if (prev !== label) {
+        ambiguous.add(k)
+        index.delete(k)
+      }
     }
   }
   return index
 }
 
-/** Premier objet Ouihelp qui porte la partie locale d'une des adresses ONELA. */
+/** Premier objet Ouihelp qui porte la partie locale d'une des adresses ONELA (exacte, sinon tolérante). */
 export function matchOuihelp(addresses: string[], index: Map<string, string>): string | null {
-  for (const a of addresses) {
-    const hit = index.get(localOf(a))
-    if (hit) return hit
+  for (const key of [localOf, looseKey]) {
+    for (const a of addresses) {
+      const hit = index.get(key(a))
+      if (hit) return hit
+    }
   }
   return null
 }
@@ -247,12 +269,30 @@ export function buildGoogleIndex(entries: GoogleDirectoryEntry[]): Map<string, G
       if (!index.has(key) || index.get(key)!.suspended) index.set(key, value)
     }
   }
+  // Clés tolérantes (onela.com et mig.onela.com) : un compte actif l'emporte sur un suspendu,
+  // deux comptes actifs différents rendent la clé ambiguë (ignorée)
+  const ambiguous = new Set<string>()
+  for (const e of entries) {
+    const target = e.email.toLowerCase()
+    const suspended = e.suspended === true
+    for (const a of [e.email, ...(e.aliases ?? []), ...(e.nonEditableAliases ?? [])]) {
+      if (domainOf(a) !== DOMAIN && domainOf(a) !== MIG_DOMAIN) continue
+      const k = looseKey(a)
+      if (ambiguous.has(k)) continue
+      const prev = index.get(k)
+      if (!prev || (prev.suspended && !suspended)) index.set(k, { target, suspended, kind: e.kind ?? 'user' })
+      else if (prev.target !== target && !prev.suspended && !suspended) {
+        ambiguous.add(k)
+        index.delete(k)
+      }
+    }
+  }
   return index
 }
 
 /**
  * Compte Google de l'objet : une de ses adresses @onela.com existe chez Google (compte, alias ou
- * groupe actif), telle quelle ou en @mig.onela.com. Seule l'existence compte : depuis la bascule,
+ * groupe actif), telle quelle, en @mig.onela.com, ou à tirets et points près. Seule l'existence compte : depuis la bascule,
  * le SCIM pousse prenom.nom@onela.com et les anciennes adresses pnom@onela.com sont prises en
  * charge par une règle de routage Google, pas par des alias. `mxRefused` ne liste les adresses
  * que si aucun compte n'est trouvé.
@@ -261,9 +301,9 @@ export function evaluateMx(
   addresses: string[],
   index: Map<string, GoogleRecipient>
 ): Pick<DomainCoverageRow, 'mx' | 'mxTarget' | 'mxRefused'> {
-  for (const a of addresses) {
-    for (const key of [a.toLowerCase(), `${localOf(a)}@${MIG_DOMAIN}`]) {
-      const hit = index.get(key)
+  for (const keyOf of [(a: string) => a.toLowerCase(), (a: string) => `${localOf(a)}@${MIG_DOMAIN}`, looseKey]) {
+    for (const a of addresses) {
+      const hit = index.get(keyOf(a))
       if (hit && !hit.suspended) return { mx: 'ok', mxTarget: hit.target, mxRefused: [] }
     }
   }
