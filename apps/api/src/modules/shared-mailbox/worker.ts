@@ -37,6 +37,7 @@ import { addGoogleAlias } from '../../integrations/google/directory'
 import { ensureGoogleGroup, archiveMessageToGroup, addGroupAlias } from './googleGroupsService'
 import { ensureBccTransportRule, buildGoogleRoutingAddress } from './transportRuleService'
 import { ensureSendAs, setSendAsAsDefault } from '../../integrations/google/gmailSettings'
+import { currentGooglePrimary } from './delegateService'
 import {
   ensureSharedGoogleAccount,
   ensureGmailDelegate,
@@ -161,9 +162,25 @@ export async function applyDelegates(
 
   let applied = 0
   let failed = 0
+  // La boîte partagée comme ses délégués peuvent être enregistrés sous leur
+  // ancienne adresse @mig.onela.com : l'impersonation DwD et l'API de
+  // délégation exigent l'adresse principale actuelle (cf. currentGooglePrimary).
+  const mailbox = await currentGooglePrimary(job.targetUserEmail)
   for (const d of rows) {
     try {
-      const r = await ensureGmailDelegate(job.targetUserEmail, d.googleEmail)
+      const delegate = await currentGooglePrimary(d.googleEmail)
+      const r = await ensureGmailDelegate(mailbox, delegate)
+      if (delegate.toLowerCase() !== d.googleEmail.toLowerCase()) {
+        // On rafraîchit l'adresse stockée pour que l'UI et les passes suivantes
+        // parlent de l'adresse réelle. Si une autre ligne porte déjà l'adresse
+        // à jour (index unique), on laisse la ligne telle quelle : la
+        // délégation, elle, est bien posée.
+        await db
+          .update(sharedMailboxDelegates)
+          .set({ googleEmail: delegate.toLowerCase() })
+          .where(eq(sharedMailboxDelegates.id, d.id))
+          .catch(() => undefined)
+      }
       await db
         .update(sharedMailboxDelegates)
         .set({
@@ -175,7 +192,7 @@ export async function applyDelegates(
       applied++
       if (r.created) {
         console.log(
-          `[shared] délégation ${d.googleEmail} → ${job.targetUserEmail} posée (verification=${r.verificationStatus ?? 'inconnu'})`,
+          `[shared] délégation ${delegate} → ${mailbox} posée (verification=${r.verificationStatus ?? 'inconnu'})`,
         )
       }
     } catch (err) {

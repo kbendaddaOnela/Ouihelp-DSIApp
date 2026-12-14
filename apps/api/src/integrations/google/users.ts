@@ -360,9 +360,10 @@ export async function listGmailDelegates(mailboxEmail: string): Promise<GmailDel
  * Ajoute une délégation Gmail (idempotent).
  *
  * `delegateEmail` DOIT être l'adresse PRIMAIRE du compte Google du délégué
- * (prenom.nom@mig.onela.com), pas son adresse Exchange (pnom@onela.com) ni son
- * alias : Google résout la délégation sur le compte primaire et rejette les
- * adresses inconnues avec un 400 peu explicite.
+ * (prenom.nom@onela.com depuis la bascule de décembre 2026), pas son adresse
+ * Exchange (pnom@onela.com) ni son ancienne adresse @mig.onela.com : Google
+ * résout la délégation sur le compte primaire et rejette les adresses inconnues
+ * avec un 400 peu explicite. Les appelants passent par `currentGooglePrimary`.
  */
 export async function ensureGmailDelegate(
   mailboxEmail: string,

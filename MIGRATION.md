@@ -491,7 +491,9 @@ Même convention que les comptes nominatifs :
 | BAL partagée | `compta@onela.com` | primaire `compta@mig.onela.com` + alias `compta@onela.com` |
 | Personne | `pnom@onela.com` | primaire `prenom.nom@mig.onela.com` + alias `prenom.nom@onela.com` |
 
-**Les deux identités n'ont aucune adresse en commun.** L'API de délégation Gmail exige l'adresse **primaire** Google : l'app résout donc `pnom@onela.com` → `prenom.nom@mig.onela.com` via la table `migrations` (mapping établi lors de la migration de la personne), puis `account_creations`, puis en dernier recours l'annuaire Google (si l'adresse ONELA y existe comme alias). Une personne non encore migrée ressort « compte Google non retrouvé » : elle s'ajoute à la main plus tard.
+**Les deux identités n'ont aucune adresse en commun.** L'API de délégation Gmail exige l'adresse **primaire** Google : l'app résout donc `pnom@onela.com` → le compte Google via la table `migrations` (mapping établi lors de la migration de la personne), puis `account_creations`, puis en dernier recours l'annuaire Google (si l'adresse ONELA y existe comme alias). Une personne non encore migrée ressort « compte Google non retrouvé » : elle s'ajoute à la main plus tard.
+
+**Depuis la bascule onela.com (décembre 2026), l'adresse primaire est `prenom.nom@onela.com`** — le tableau ci-dessus décrit l'état d'avant. Les `gohUpn` stockés en base pointent encore sur `@mig.onela.com` : passés tels quels à l'API de délégation, ils repartaient en **400**. Toutes les adresses qui servent à déléguer (la boîte partagée comme ses délégués) traversent donc `currentGooglePrimary` (`delegateService.ts`), qui n'interroge l'annuaire que pour les adresses restées sur le domaine de transition — l'annuaire renvoie l'adresse principale actuelle même interrogé par une ancienne. L'adresse résolue est réécrite en base au premier « Réappliquer » réussi. Ne pas « corriger » les mappings à la main : l'annuaire fait foi.
 
 L'adresse primaire étant déjà sur `mig.onela.com`, le **dual delivery** vise directement cette adresse (pas d'alias de routage à poser, contrairement au mode groupe).
 

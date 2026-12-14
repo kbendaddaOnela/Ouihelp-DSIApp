@@ -43,7 +43,7 @@ import {
   getGoogleUser,
   ensureGoogleUserName,
 } from '../../integrations/google/users'
-import { resolveOnelaUpnsToGoogle, normalizeDelegateEmail } from './delegateService'
+import { resolveOnelaUpnsToGoogle, normalizeDelegateEmail, currentGooglePrimary } from './delegateService'
 import type {
   SearchSharedMailboxesResponse,
   SharedMigrationHistoryResponse,
@@ -579,9 +579,9 @@ sharedMailboxRouter.post('/:id/alias-send-as', requirePermission('migration:writ
  * GET : candidats à la délégation, déduits des permissions FullAccess Exchange.
  *
  * Rappel : le compte Exchange (pnom@onela.com) et le compte Google
- * (prenom.nom@mig.onela.com + alias prenom.nom@onela.com) sont DEUX identités
- * distinctes — la résolution passe par le mapping établi lors des migrations
- * utilisateurs, avec repli sur l'annuaire Google.
+ * (prenom.nom@onela.com depuis la bascule) sont DEUX identités distinctes — la
+ * résolution passe par le mapping établi lors des migrations utilisateurs, dont
+ * l'adresse est rafraîchie via l'annuaire, avec repli sur l'annuaire seul.
  */
 sharedMailboxRouter.get('/:id/delegate-candidates', requirePermission('migration:read'), async (c) => {
   const id = c.req.param('id')
@@ -660,7 +660,10 @@ sharedMailboxRouter.delete('/:id/delegates/:delegateId', requirePermission('migr
 
   if (row.targetUserEmail) {
     try {
-      await removeGmailDelegate(row.targetUserEmail, d.googleEmail)
+      await removeGmailDelegate(
+        await currentGooglePrimary(row.targetUserEmail),
+        await currentGooglePrimary(d.googleEmail),
+      )
     } catch (err) {
       // On remonte l'erreur : supprimer la ligne sans retirer la délégation
       // laisserait un accès invisible depuis l'application.
@@ -690,7 +693,7 @@ sharedMailboxRouter.get('/:id/delegates/live', requirePermission('migration:read
   if (!row) return c.json({ error: 'Migration introuvable' }, 404)
   if (!row.targetUserEmail) return c.json({ delegates: [] })
   try {
-    const delegates = await listGmailDelegates(row.targetUserEmail)
+    const delegates = await listGmailDelegates(await currentGooglePrimary(row.targetUserEmail))
     return c.json({ delegates })
   } catch (err) {
     return c.json({ error: err instanceof Error ? err.message : String(err) }, 500)

@@ -1,9 +1,16 @@
 // Résolution « personne du service » → compte Google délégable.
 //
 // PIÈGE CENTRAL : côté Exchange une personne est `pnom@onela.com`, côté Google
-// c'est `prenom.nom@mig.onela.com` (adresse primaire) avec l'alias définitif
-// `prenom.nom@onela.com`. Les deux adresses n'ont donc RIEN en commun, et
-// l'API de délégation Gmail exige l'adresse PRIMAIRE Google.
+// c'est `prenom.nom@onela.com` (adresse primaire). Les deux adresses n'ont donc
+// RIEN en commun, et l'API de délégation Gmail exige l'adresse PRIMAIRE Google.
+//
+// SECOND PIÈGE, depuis la bascule onela.com (décembre 2026) : les mappings
+// stockés en base (`migrations.gohUpn`, `account_creations.gohUpn`) datent
+// d'avant la bascule et pointent encore sur le domaine de transition
+// `@mig.onela.com`. Ce n'est plus l'adresse principale — au mieux un alias —
+// et l'API de délégation la rejette par un 400 peu parlant. On repasse donc
+// par l'annuaire avant de s'en servir : interrogé avec une ancienne adresse,
+// il renvoie l'adresse principale actuelle.
 //
 // Ordre de résolution :
 //   1. table `migrations`        → mapping onelaUpn → gohUpn établi à la migration
@@ -16,6 +23,18 @@ import { db } from '../../db/index'
 import { migrations } from '../migration/schema'
 import { accountCreations } from '../accounts/schema'
 import { getGoogleUser } from '../../integrations/google/users'
+import { resolveGooglePrimaryEmail } from '../../integrations/google/directory'
+
+/**
+ * Adresse Google principale ACTUELLE d'une adresse stockée ou saisie.
+ *
+ * Ne coûte un appel annuaire que pour les adresses restées sur le domaine de
+ * transition : une fois les données à jour, le chemin nominal est gratuit.
+ */
+export async function currentGooglePrimary(address: string): Promise<string> {
+  if (!/@mig\.onela\.com$/i.test(address.trim())) return address
+  return resolveGooglePrimaryEmail(address.trim())
+}
 
 export interface ResolvedDelegate {
   sourceUpn: string
@@ -70,12 +89,21 @@ export async function resolveOnelaUpnsToGoogle(upns: string[]): Promise<Resolved
 
   // 3. Repli annuaire Google : l'adresse ONELA peut exister comme alias
   const out: ResolvedDelegate[] = []
+  // Les mêmes comptes reviennent souvent d'une boîte à l'autre : on ne refait
+  // pas l'aller-retour annuaire pour une adresse déjà résolue dans ce lot.
+  const primaryCache = new Map<string, string>()
   for (const upn of upns) {
     const hit = byUpn.get(upn.toLowerCase())
     if (hit) {
+      const key = hit.googleEmail.toLowerCase()
+      let primary = primaryCache.get(key)
+      if (!primary) {
+        primary = await currentGooglePrimary(hit.googleEmail)
+        primaryCache.set(key, primary)
+      }
       out.push({
         sourceUpn: upn,
-        googleEmail: hit.googleEmail,
+        googleEmail: primary,
         displayName: hit.displayName,
         resolvedVia: 'migration',
       })
@@ -104,8 +132,15 @@ export async function resolveOnelaUpnsToGoogle(upns: string[]): Promise<Resolved
 export async function normalizeDelegateEmail(
   email: string,
 ): Promise<{ primaryEmail: string; displayName: string }> {
-  const user = await getGoogleUser(email)
-  if (!user) throw new Error(`Aucun compte Google trouvé pour ${email}`)
+  const candidate = await currentGooglePrimary(email)
+  const user = await getGoogleUser(candidate)
+  if (!user) {
+    const tried = candidate.toLowerCase() === email.toLowerCase() ? email : `${email} ni ${candidate}`
+    throw new Error(
+      `Aucun compte Google trouvé pour ${tried}. Depuis la bascule onela.com, ` +
+        `l'adresse principale d'une personne est prenom.nom@onela.com.`,
+    )
+  }
   if (user.suspended) throw new Error(`Le compte ${user.primaryEmail} est suspendu`)
   return { primaryEmail: user.primaryEmail, displayName: user.displayName }
 }
