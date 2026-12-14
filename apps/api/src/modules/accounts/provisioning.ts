@@ -8,15 +8,9 @@ import { findGooglePrimaryEmail, resolveGooglePrimaryEmail, moveUserToOu, addGoo
 import { ensureSendAs, setSendAsAsDefault } from '../../integrations/google/gmailSettings'
 import { ensureGmailDelegate } from '../../integrations/google/users'
 import { assignLicense, skuDisplayName } from '../../integrations/google/licensing'
-import { ensureOnelaRouting } from './onelaRoutingService'
 import { onelaContacts } from '../onela-contacts/schema'
-import { pushContactsToUser } from '../onela-contacts/service'
+import { pushContactsToUser, pushDistributionListsToUser } from '../onela-contacts/service'
 import type { ParsedContact } from '../onela-contacts/service'
-
-/** Routage onela.com par MailUser ONELA : utile tant que le MX d'onela.com pointe sur Exchange ONELA. */
-export function onelaRoutingEnabled(): boolean {
-  return (process.env['ONELA_ROUTING_ENABLED'] ?? 'true').trim().toLowerCase() !== 'false'
-}
 
 export function parseDelegateMailboxes(raw: string | null): string[] | null {
   if (!raw) return null
@@ -123,47 +117,11 @@ export async function provisionBackground(id: string, p: ProvisionParams) {
     }
   }
 
-  // ── Étape 3 : objet de routage Exchange ONELA (onela.com → Google) ──
-  // Décembre 2026 : une fois le MX d'onela.com sur Google, l'alias Google posé à la finalisation
-  // suffit, et après le retrait du domaine du tenant ONELA le MailUser serait refusé (l'étape en
-  // échec bloquerait toute la finalisation Google). ONELA_ROUTING_ENABLED=false → étape sautée.
-  const routingDone = current.stepOnelaRouting === 'success' || current.stepOnelaRouting === 'skipped'
-  if (!routingDone && !onelaRoutingEnabled()) {
-    console.log(`[accounts] ${id} step3 routage ONELA: sauté (ONELA_ROUTING_ENABLED=false)`)
+  // ── Étape 3 (retirée, déc. 2026) : routage Exchange ONELA ──
+  // Le MX d'onela.com pointe sur Google : plus de MailUser de routage. L'étape est
+  // marquée « sautée » pour les comptes qui l'avaient encore en attente/erreur.
+  if (current.stepOnelaRouting !== 'success' && current.stepOnelaRouting !== 'skipped') {
     await db.update(accountCreations).set({ stepOnelaRouting: 'skipped' }).where(eq(accountCreations.id, id))
-  } else if (!routingDone) {
-    await db.update(accountCreations).set({ stepOnelaRouting: 'running' }).where(eq(accountCreations.id, id))
-    console.log(`[accounts] ${id} step3 routage ONELA: start (${p.onelaUpn})`)
-    try {
-      // Garde-fou : l'étape ne peut pas rester bloquée. Si ensureOnelaRouting ne
-      // rend pas la main sous 100 s, on force l'échec (au lieu de figer 'running').
-      const watchdog = new Promise<never>((_, rej) =>
-        setTimeout(() => rej(new Error('Timeout routage ONELA (>100s) — voir logs [routing] pour le cmdlet en cause')), 100_000),
-      )
-      const r = await Promise.race([
-        ensureOnelaRouting({
-          displayName: p.displayName,
-          firstName: p.firstName,
-          lastName: p.lastName,
-          onelaAddress: p.onelaUpn,
-          department: p.department,
-          jobTitle: p.jobTitle,
-          officeLocation: p.officeLocation,
-          state: p.state,
-          streetAddress: p.streetAddress,
-          postalCode: p.postalCode,
-          city: p.city,
-        }),
-        watchdog,
-      ])
-      console.log(`[accounts] ${id} step3 routage ONELA: OK (${r.routingAddress}, created=${r.created})`)
-      await db.update(accountCreations).set({ stepOnelaRouting: 'success', errorDetails: null }).where(eq(accountCreations.id, id))
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      console.error(`[accounts] ${id} onelaRouting error:`, msg)
-      await db.update(accountCreations).set({ stepOnelaRouting: 'error', errorDetails: msg }).where(eq(accountCreations.id, id))
-      return
-    }
   }
 
   console.log(`[accounts] ${id} provisioning OK (${p.gohUpn}) → finalisation Google en attente du SCIM`)
@@ -316,16 +274,14 @@ export async function finalizeGoogleBackground(id: string) {
     }
   }
 
-  // 5. Import de l'annuaire ONELA dans les contacts Google du nouvel utilisateur
-  //    (même mécanique que l'étape 8 de la migration : groupe « ONELA » + People API).
+  // 5. Contacts ONELA : annuaire (libellé « ONELA ») + listes de diffusion
+  //    (libellé « Listes de diffusion ONELA »), même mécanique que le module onela-contacts.
   if (row.stepContactsOnela !== 'success') {
     await db.update(accountCreations).set({ stepContactsOnela: 'running' }).where(eq(accountCreations.id, id))
     try {
       const rows = await db.select().from(onelaContacts)
       if (rows.length === 0) {
-        // Rien à importer (annuaire pas encore importé via le module onela-contacts) → on n'échoue pas.
-        await db.update(accountCreations).set({ stepContactsOnela: 'skipped' }).where(eq(accountCreations.id, id))
-        console.log(`[accounts] ${id} contacts ONELA: aucun contact en base → skipped`)
+        console.log(`[accounts] ${id} contacts ONELA: annuaire vide en base → ignoré`)
       } else {
         const contacts: ParsedContact[] = rows.map((r) => ({
           givenName: r.givenName,
@@ -336,9 +292,11 @@ export async function finalizeGoogleBackground(id: string) {
           phone: r.phone,
         }))
         const result = await pushContactsToUser(gohUpn, contacts)
-        await db.update(accountCreations).set({ stepContactsOnela: 'success', errorDetails: null }).where(eq(accountCreations.id, id))
         console.log(`[accounts] ${id} contacts ONELA importés: ${result.created} créés, ${result.skipped} déjà présents, ${result.errors} erreurs`)
       }
+      const dl = await pushDistributionListsToUser(gohUpn)
+      console.log(`[accounts] ${id} listes de diffusion importées: ${dl.created} créées, ${dl.skipped} déjà présentes, ${dl.errors} erreurs`)
+      await db.update(accountCreations).set({ stepContactsOnela: 'success', errorDetails: null }).where(eq(accountCreations.id, id))
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       console.error(`[accounts] ${id} contactsOnela error:`, msg)

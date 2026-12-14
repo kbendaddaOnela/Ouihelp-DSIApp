@@ -80,7 +80,6 @@ export function useAccountsHistory() {
         [
           a.stepCreateGoh,
           a.stepSetAttributes,
-          a.stepOnelaRouting,
           a.stepGoogleProvision,
           a.stepOuMove,
           a.stepLicense,

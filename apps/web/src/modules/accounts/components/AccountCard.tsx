@@ -21,14 +21,13 @@ import {
 const STEPS: Array<{ key: keyof AccountCreationRecord; label: string }> = [
   { key: 'stepCreateGoh', label: '1. Compte Ouihelp' },
   { key: 'stepSetAttributes', label: '2. Attributs + manager' },
-  { key: 'stepOnelaRouting', label: '3. Routage ONELA' },
-  { key: 'stepGoogleProvision', label: '4. SCIM → Google' },
-  { key: 'stepOuMove', label: '5. OU /onela.com' },
-  { key: 'stepLicense', label: '6. Licence Google' },
-  { key: 'stepNewFormat', label: '7. Alias' },
-  { key: 'stepSendAs', label: '8. Send-as' },
-  { key: 'stepContactsOnela', label: '9. Contacts ONELA' },
-  { key: 'stepDelegations', label: '10. Délégations' },
+  { key: 'stepGoogleProvision', label: '3. SCIM → Google' },
+  { key: 'stepOuMove', label: '4. OU /onela.com' },
+  { key: 'stepLicense', label: '5. Licence Google' },
+  { key: 'stepNewFormat', label: '6. Alias' },
+  { key: 'stepSendAs', label: '7. Send-as' },
+  { key: 'stepContactsOnela', label: '8. Contacts + listes de diffusion' },
+  { key: 'stepDelegations', label: '9. Délégations' },
 ]
 
 function overallStatus(a: AccountCreationRecord): { label: string; cls: string } {
@@ -69,9 +68,8 @@ export function AccountCard({ account }: { account: AccountCreationRecord }) {
   const provisionSteps: AccountStepStatus[] = [
     account.stepCreateGoh,
     account.stepSetAttributes,
-    account.stepOnelaRouting,
   ]
-  // Provisioning incomplet = une étape 1-3 n'est ni success ni skipped (donc pending,
+  // Provisioning incomplet = une étape 1-2 n'est ni success ni skipped (donc pending,
   // running ou error). On propose toujours « Relancer » dans ce cas : l'opération est
   // idempotente, ça débloque une étape figée par un recyclage du conteneur sans
   // dépendre d'un timer (la finalisation 4-6 bouge updatedAt et masquait le blocage).
@@ -173,7 +171,6 @@ export function AccountCard({ account }: { account: AccountCreationRecord }) {
           <div className="grid grid-cols-1 gap-2 text-xs text-gray-600 sm:grid-cols-2">
             <div>Compte Ouihelp : <CopyChip value={account.gohUpn} /></div>
             <div>Adresse ONELA : <CopyChip value={account.onelaUpn} /></div>
-            <div>Routage : <CopyChip value={account.routingAddress} /></div>
             {account.tempPassword && <div>Mot de passe initial : <CopyChip value={account.tempPassword} /></div>}
             <div>Affectation : <span className="font-medium text-gray-800">{account.assignmentType}</span>{account.officeLocation ? ` — ${account.officeLocation}` : ''}</div>
             <div>Service : <span className="font-medium text-gray-800">{account.department ?? '—'}</span></div>
@@ -275,18 +272,14 @@ export function AccountCard({ account }: { account: AccountCreationRecord }) {
               variant="ghost"
               className="text-red-600 hover:bg-red-50 hover:text-red-700"
               onClick={async () => {
-                // Avec window.confirm, « Annuler » supprimait quand même le suivi
-                // (en gardant le routage) : impossible de renoncer. Ici, Annuler
-                // n'efface rien, et la purge du routage est un choix explicite.
                 const res = await confirm({
                   title: 'Supprimer le suivi de cet onboarding ?',
                   message: 'Le compte Google et le compte Entra ne sont pas supprimés.',
                   confirmLabel: 'Supprimer',
                   tone: 'danger',
-                  checkbox: { label: 'Supprimer aussi le MailUser de routage sur Exchange ONELA', defaultChecked: true },
                 })
                 if (!res.confirmed) return
-                del.mutate({ id: account.id, purgeRouting: res.checked })
+                del.mutate({ id: account.id })
               }}
               disabled={del.isPending}
             >

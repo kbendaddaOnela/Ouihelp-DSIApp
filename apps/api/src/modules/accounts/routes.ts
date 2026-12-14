@@ -255,7 +255,7 @@ accountsRouter.post('/', requirePermission('accounts:write'), async (c) => {
     licenseSkuName: body.licenseSkuId ? skuDisplayName(body.licenseSkuId.trim()) : null,
     stepCreateGoh: 'pending',
     stepSetAttributes: 'pending',
-    stepOnelaRouting: 'pending',
+    stepOnelaRouting: 'skipped', // routage ONELA retiré (MX onela.com sur Google)
     stepGoogleProvision: 'pending',
     stepOuMove: 'pending',
     stepLicense: 'pending',
@@ -417,7 +417,6 @@ accountsRouter.post('/:id/retry', requirePermission('accounts:write'), async (c)
     errorDetails: null,
     ...(unstick(row.stepCreateGoh) ? { stepCreateGoh: 'pending' as const } : {}),
     ...(unstick(row.stepSetAttributes) ? { stepSetAttributes: 'pending' as const } : {}),
-    ...(unstick(row.stepOnelaRouting) ? { stepOnelaRouting: 'pending' as const } : {}),
   }).where(eq(accountCreations.id, id))
 
   void provisionBackground(id, {
