@@ -8,9 +8,7 @@ import { findGooglePrimaryEmail, resolveGooglePrimaryEmail, moveUserToOu, addGoo
 import { ensureSendAs, setSendAsAsDefault } from '../../integrations/google/gmailSettings'
 import { ensureGmailDelegate } from '../../integrations/google/users'
 import { assignLicense, skuDisplayName } from '../../integrations/google/licensing'
-import { onelaContacts } from '../onela-contacts/schema'
-import { pushContactsToUser, pushDistributionListsToUser } from '../onela-contacts/service'
-import type { ParsedContact } from '../onela-contacts/service'
+import { pushDistributionListsToUser } from '../onela-contacts/service'
 
 export function parseDelegateMailboxes(raw: string | null): string[] | null {
   if (!raw) return null
@@ -274,32 +272,17 @@ export async function finalizeGoogleBackground(id: string) {
     }
   }
 
-  // 5. Contacts ONELA : annuaire (libellé « ONELA ») + listes de diffusion
-  //    (libellé « Listes de diffusion ONELA »), même mécanique que le module onela-contacts.
+  // 5. Contacts : uniquement les listes de diffusion ONELA (libellé « Listes de
+  //    diffusion ONELA »). L'annuaire ONELA n'est plus poussé (décision 14/12/2026).
   if (row.stepContactsOnela !== 'success') {
     await db.update(accountCreations).set({ stepContactsOnela: 'running' }).where(eq(accountCreations.id, id))
     try {
-      const rows = await db.select().from(onelaContacts)
-      if (rows.length === 0) {
-        console.log(`[accounts] ${id} contacts ONELA: annuaire vide en base → ignoré`)
-      } else {
-        const contacts: ParsedContact[] = rows.map((r) => ({
-          givenName: r.givenName,
-          familyName: r.familyName,
-          organization: r.organization,
-          title: r.title,
-          email: r.email,
-          phone: r.phone,
-        }))
-        const result = await pushContactsToUser(gohUpn, contacts)
-        console.log(`[accounts] ${id} contacts ONELA importés: ${result.created} créés, ${result.skipped} déjà présents, ${result.errors} erreurs`)
-      }
       const dl = await pushDistributionListsToUser(gohUpn)
       console.log(`[accounts] ${id} listes de diffusion importées: ${dl.created} créées, ${dl.skipped} déjà présentes, ${dl.errors} erreurs`)
       await db.update(accountCreations).set({ stepContactsOnela: 'success', errorDetails: null }).where(eq(accountCreations.id, id))
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
-      console.error(`[accounts] ${id} contactsOnela error:`, msg)
+      console.error(`[accounts] ${id} listes de diffusion error:`, msg)
       await db.update(accountCreations).set({ stepContactsOnela: 'error', errorDetails: msg }).where(eq(accountCreations.id, id))
     }
   }
