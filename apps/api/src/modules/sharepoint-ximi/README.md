@@ -11,14 +11,31 @@ son propre worker, sa propre UI, ses propres tables.
 
 1. **Liste** les sites du tenant ONELA et déduit l'agence de chacun (référentiel
    `ONELA_AGENCIES`).
-2. **Crée** le site cible sur Ouihelp — site de communication, via
-   `/_api/SPSiteManager/create`.
-3. **Donne accès** au groupe dynamique de l'agence (`ONELA - SG-DYN-AG-<TRI>`),
-   ajouté au groupe SharePoint « Membres » du site.
+2. **Retrouve** le site Ouihelp identique (même URL, sinon même titre s'il est
+   unique) ou laisse l'opérateur le chercher. La création d'un site
+   (`/_api/SPSiteManager/create`) reste possible s'il n'existe pas.
+3. **Remet les groupes de sécurité**, ajoutés au groupe SharePoint « Membres » du
+   site. Liste proposée : export des droits DSI, sinon table des agences, sinon
+   groupes lus sur la bibliothèque ONELA. Elle est modifiable avant lancement.
 4. **Pré-migre** tout le contenu (énumération complète).
 5. **Synchronise** ensuite en delta : ajouts, modifications, **suppressions**,
    **renommages** et **déplacements**.
 6. **Exporte** le mappage ONELA ↔ Ouihelp en CSV.
+
+## Transfert vers un site existant
+
+- Le contenu et les droits déjà en place sont **conservés** ; les nôtres s'y
+  ajoutent. Un dossier « Clients » / « Intervenants » dont l'héritage était déjà
+  cassé garde donc ses attributions d'origine : à vérifier à la main.
+- Fichier homonyme : même date → rattaché sans transfert ; source plus récente →
+  remplacé (l'ancienne version reste dans l'historique) ; version Ouihelp plus
+  récente → conservée et listée dans les éléments ignorés.
+- Dossier supprimé côté ONELA : seuls les éléments migrés sont retirés, le dossier
+  reste s'il contient autre chose.
+- Si un dossier sensible ne peut pas être restreint, le transfert **ne démarre
+  pas**.
+- Le contenu des groupes SharePoint source (« Membres de … ») n'est pas lisible
+  par Graph : pour un site hors plan, l'écran le signale.
 
 ## Pourquoi le delta est complet ici (et pas dans le module Drive)
 

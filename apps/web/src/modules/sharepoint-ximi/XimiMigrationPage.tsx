@@ -22,12 +22,14 @@ import {
   useRunAllXimiMigrations,
 } from './hooks/useXimiMigration'
 import { XimiMigrationCard } from './components/XimiMigrationCard'
+import { XimiPreparationPanel } from './components/XimiPreparationPanel'
 import { XimiMappingTable } from './components/XimiMappingTable'
 
 export default function XimiMigrationPage() {
   const [pickerOpen, setPickerOpen] = useState(false)
   const [search, setSearch] = useState('')
   const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [preparing, setPreparing] = useState<XimiSourceSite | null>(null)
   const [analyzeOnly, setAnalyzeOnly] = useState(false)
   const [mappingOpen, setMappingOpen] = useState(true)
   const [archivedOpen, setArchivedOpen] = useState(false)
@@ -95,6 +97,9 @@ export default function XimiMigrationPage() {
           `${res.created} migration(s) créée(s)` +
             (res.skipped.length > 0
               ? ` — ${res.skipped.length} site(s) déjà suivi(s) : ${res.skipped.slice(0, 5).join(', ')}`
+              : '') +
+            (res.toReview.length > 0
+              ? ` — cible à confirmer avec « Choisir » : ${res.toReview.join(', ')}`
               : ''),
         )
       },
@@ -148,9 +153,9 @@ export default function XimiMigrationPage() {
       <div>
         <h1 className="text-xl font-semibold text-gray-900">Migration SharePoint Ximi</h1>
         <p className="mt-1 text-sm text-gray-500">
-          Recopie les sites d'agence du tenant SharePoint ONELA vers le tenant Ouihelp, avec
-          création du site cible, accès au groupe dynamique de l'agence et synchronisation delta
-          (ajouts, modifications, suppressions, déplacements).
+          Choisis un site ONELA : l'application retrouve le site identique sur Ouihelp (ou te
+          laisse le chercher), transfère les documents, remet les groupes de sécurité, puis
+          synchronise les changements.
         </p>
       </div>
 
@@ -243,6 +248,7 @@ export default function XimiMigrationPage() {
                         <th className="px-3 py-2 text-left font-medium">Site</th>
                         <th className="px-3 py-2 text-left font-medium">URL</th>
                         <th className="px-3 py-2 text-left font-medium">Agence</th>
+                        <th className="px-3 py-2" />
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-100">
@@ -252,11 +258,25 @@ export default function XimiMigrationPage() {
                           site={s}
                           checked={selected.has(s.id)}
                           onToggle={() => toggle(s.id)}
+                          active={preparing?.id === s.id}
+                          onPrepare={() => setPreparing(s)}
                         />
                       ))}
                     </tbody>
                   </table>
                 </div>
+
+                {preparing && (
+                  <XimiPreparationPanel
+                    key={preparing.id}
+                    site={preparing}
+                    onClose={() => setPreparing(null)}
+                    onCreated={() => {
+                      setNotice(`Migration de « ${preparing.displayName ?? preparing.name} » lancée`)
+                      setPreparing(null)
+                    }}
+                  />
+                )}
 
                 {/* Un site sans agence reconnue n'aura pas de groupe dynamique
                     proposé : le dire ici évite de découvrir des « droits :
@@ -264,12 +284,16 @@ export default function XimiMigrationPage() {
                 {withoutAgency > 0 && (
                   <p className="mt-2 text-xs text-amber-700">
                     {withoutAgency} site(s) sans agence reconnue — leur code n'est pas encore dans
-                    la table de correspondance (<code>ximiSiteMapping.ts</code>). Aucun groupe
-                    dynamique ne leur sera appliqué. Exporte la liste pour compléter la table.
+                    la table de correspondance (<code>ximiSiteMapping.ts</code>). En lot, aucun
+                    groupe ne leur sera appliqué : passe par « Choisir » pour définir leurs droits.
                   </p>
                 )}
 
-                <div className="mt-3 flex flex-wrap items-center gap-3">
+                <p className="mt-3 text-xs text-gray-500">
+                  En lot, les documents vont dans le site Ouihelp de même URL ; s'il n'existe pas, il
+                  est créé.
+                </p>
+                <div className="mt-2 flex flex-wrap items-center gap-3">
                   <label className="inline-flex items-center gap-2 text-xs text-gray-600">
                     <input
                       type="checkbox"
@@ -286,7 +310,7 @@ export default function XimiMigrationPage() {
                     className="ml-auto inline-flex items-center gap-1.5 rounded bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-40"
                   >
                     {createMigrations.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                    Préparer {selected.size} migration(s)
+                    Lancer {selected.size} site(s) en lot
                   </button>
                 </div>
               </>
@@ -378,13 +402,21 @@ function SiteRow({
   site,
   checked,
   onToggle,
+  active,
+  onPrepare,
 }: {
   site: XimiSourceSite
   checked: boolean
   onToggle: () => void
+  active: boolean
+  onPrepare: () => void
 }) {
   return (
-    <tr className={site.alreadyMigrated ? 'bg-gray-50 text-gray-400' : ''}>
+    <tr
+      className={
+        site.alreadyMigrated ? 'bg-gray-50 text-gray-400' : active ? 'bg-blue-50' : ''
+      }
+    >
       <td className="px-3 py-2">
         <input
           type="checkbox"
@@ -427,6 +459,16 @@ function SiteRow({
           </span>
         ) : (
           <span className="text-amber-600">à compléter</span>
+        )}
+      </td>
+      <td className="px-3 py-2 text-right">
+        {!site.alreadyMigrated && (
+          <button
+            onClick={onPrepare}
+            className="rounded border border-blue-200 px-2 py-1 font-medium text-blue-700 hover:bg-blue-50"
+          >
+            Choisir
+          </button>
         )}
       </td>
     </tr>

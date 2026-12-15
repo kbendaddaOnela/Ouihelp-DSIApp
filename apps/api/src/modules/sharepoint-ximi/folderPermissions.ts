@@ -76,7 +76,9 @@ export async function resolveTargetUserUpn(onelaUpn: string): Promise<string> {
   const key = onelaUpn.trim().toLowerCase()
   const override = ONELA_TO_OUIHELP_UPN[key]
   if (override) {
-    const found = await findUserByUpn(override)
+    const found =
+      (await findUserByUpn(override)) ??
+      (await findUserByUpn(override.replace(/@.*$/, '@onela.com')))
     if (!found) {
       throw new Error(`compte « ${override} » (table de correspondance) absent du tenant Ouihelp`)
     }
@@ -90,7 +92,12 @@ export async function resolveTargetUserUpn(onelaUpn: string): Promise<string> {
     throw new Error(`adresse « ${onelaUpn} » non interprétable — à ajouter à ONELA_TO_OUIHELP_UPN`)
   }
   const domain = targetUserDomain()
-  const candidates = await findUsersBySurname(surname, domain)
+  // Depuis la bascule du domaine (déc. 2026), un compte Ouihelp peut être passé
+  // de @mig.onela.com à @onela.com : on accepte les deux.
+  const candidates = [
+    ...(await findUsersBySurname(surname, domain)),
+    ...(domain === 'onela.com' ? [] : await findUsersBySurname(surname, 'onela.com')),
+  ]
   const matching = candidates.filter((u) =>
     (u.givenName ?? '').toLowerCase().startsWith(initial),
   )

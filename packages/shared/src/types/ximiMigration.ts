@@ -49,6 +49,41 @@ export interface XimiSourceSitesResponse {
   scanned: number
 }
 
+/** Un site du tenant Ouihelp pouvant servir de cible */
+export interface XimiTargetSite {
+  id: string
+  name: string
+  webUrl: string
+  /** true = déjà la cible d'une autre migration */
+  alreadyUsed: boolean
+}
+
+export interface XimiTargetSitesResponse {
+  sites: XimiTargetSite[]
+}
+
+export interface XimiPreparedGroup {
+  /** Nom côté Ouihelp */
+  name: string
+  exists: boolean
+}
+
+/** Ce que l'application propose pour un site ONELA, à relire avant de lancer */
+export interface XimiPreparation {
+  /** Site Ouihelp identique, ou null s'il faut le chercher */
+  match: { site: XimiTargetSite; reason: 'url' | 'title' } | null
+  /** URL qu'aurait le site si on choisissait de le créer */
+  newSiteUrl: string
+  /** Groupes à autoriser sur le site */
+  groups: XimiPreparedGroup[]
+  /** plan = export DSI, agency = référentiel d'agences, source = lus sur le site ONELA */
+  groupsOrigin: 'plan' | 'agency' | 'source' | 'none'
+  /** Droits propres aux dossiers (plan Ximi uniquement) */
+  folders: Array<{ type: 'clients' | 'intervenants'; principals: string[] }>
+  /** Ce qui ne sera pas repris ou n'a pas pu être vérifié */
+  warnings: string[]
+}
+
 /** Groupe (dynamique) du tenant Ouihelp candidat à l'attribution des droits */
 export interface XimiTargetGroup {
   id: string
@@ -80,18 +115,26 @@ export interface CreateXimiMigrationRequest {
   /**
    * Groupes dynamiques du tenant Ouihelp à qui donner accès au site (ex.
    * « ONELA - SG-DYN-AG-ARG »). Plusieurs pour un site mutualisé entre agences.
-   * Vide = déduction depuis la table de correspondance.
+   * Absent = déduction depuis la table de correspondance ; liste vide = aucun.
    */
   dynamicGroupNames?: string[]
   /**
    * Site cible DÉJÀ existant : on ne crée rien, on résout cette URL.
-   * Sert aux agences dont le site a été créé à la main.
+   * Cas normal : le site identique retrouvé ou choisi par l'opérateur.
    */
   existingTargetSiteUrl?: string
   /** Libellé libre pour s'y retrouver dans la liste */
   label?: string
   /** Mode analyse : compte le contenu source sans rien créer ni transférer */
   analyzeOnly?: boolean
+}
+
+export interface XimiBulkCreateResponse {
+  created: number
+  /** Sites déjà suivis */
+  skipped: string[]
+  /** Cible à confirmer à la main (site trouvé par son titre, ou déjà utilisé) */
+  toReview: string[]
 }
 
 /** Droits appliqués à un dossier régi par le plan. */

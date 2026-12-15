@@ -7,14 +7,26 @@ import type { RbacVariables } from '../../middleware/rbac'
 import { db } from '../../db/index'
 import { ximiMigrations, ximiMigratedItems } from './schema'
 import { SOURCE, listAllSites, searchTargetGroups } from './graphService'
-import { normalizeAlias } from './sharepointAdminService'
+import { normalizeAlias, targetSiteUrlFor } from './sharepointAdminService'
 import { signalStopXimi } from './worker'
-import { agenciesOf, dynamicGroupNameFor, unmatchedReason } from './agencyMatch'
+import { agenciesOf, unmatchedReason } from './agencyMatch'
 import { ximiCodeOf } from './ximiSiteMapping'
-import { folderPlanFor, siteAgencyGroupsFor, targetGroupName } from './ximiPermissionPlan'
+import { folderPlanFor } from './ximiPermissionPlan'
+import {
+  findEquivalentSite,
+  findTargetSiteByUrl,
+  knownSiteGroupNames,
+  prepareMigration,
+  searchTargetSites,
+} from './sitePreparation'
+import { normalizeSiteUrl, siteAliasOf } from './targetMatch'
+import { mapLimit } from '../../lib/mapLimit'
 import type {
   XimiSourceSitesResponse,
   XimiTargetGroupsResponse,
+  XimiTargetSitesResponse,
+  XimiPreparation,
+  XimiBulkCreateResponse,
   CreateXimiMigrationRequest,
   XimiMigrationRecord,
   XimiMigrationHistoryResponse,
@@ -163,6 +175,55 @@ ximiMigrationRouter.get('/source-sites', requirePermission('migration:read'), as
   }
 })
 
+/** URL des sites Ouihelp déjà cibles d'une migration (prévus compris). */
+async function usedTargetUrls(): Promise<Set<string>> {
+  const rows = await db
+    .select({
+      url: ximiMigrations.targetSiteUrl,
+      alias: ximiMigrations.targetSiteAlias,
+      analyzeOnly: ximiMigrations.analyzeOnly,
+    })
+    .from(ximiMigrations)
+  return new Set(
+    rows
+      .filter((r) => !r.analyzeOnly)
+      .flatMap((r) => r.url ?? (r.alias ? targetSiteUrlFor(r.alias) : []))
+      .map(normalizeSiteUrl),
+  )
+}
+
+// ── Sites du tenant Ouihelp (recherche par nom, ou URL collée) ────────────────
+ximiMigrationRouter.get('/target-sites', requirePermission('migration:read'), async (c) => {
+  try {
+    const sites = await searchTargetSites(c.req.query('q') ?? '', await usedTargetUrls())
+    return c.json<XimiTargetSitesResponse>({ sites })
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    console.error('[ximi/target-sites]', msg)
+    return c.json({ error: msg, message: msg }, 500)
+  }
+})
+
+// ── Préparation : site équivalent + groupes proposés pour un site ONELA ───────
+ximiMigrationRouter.get('/prepare', requirePermission('migration:read'), async (c) => {
+  const id = c.req.query('siteId')
+  const name = c.req.query('name')
+  const webUrl = c.req.query('url')
+  if (!id || !name || !webUrl) {
+    const msg = 'Paramètres requis manquants (siteId, name, url)'
+    return c.json({ error: msg, message: msg }, 400)
+  }
+  try {
+    return c.json<XimiPreparation>(
+      await prepareMigration({ id, name, webUrl }, await usedTargetUrls()),
+    )
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    console.error('[ximi/prepare]', msg)
+    return c.json({ error: msg, message: msg }, 500)
+  }
+})
+
 // ── Groupes du tenant Ouihelp (recherche par préfixe) ─────────────────────────
 ximiMigrationRouter.get('/target-groups', requirePermission('migration:read'), async (c) => {
   try {
@@ -189,7 +250,7 @@ ximiMigrationRouter.get('/history', requirePermission('migration:read'), async (
   })
 })
 
-/** Insère une migration depuis une demande (partagé création simple / en lot). */
+/** Insère une migration depuis une demande déjà validée. */
 async function insertMigration(
   body: CreateXimiMigrationRequest,
   initiatedBy: string,
@@ -197,18 +258,11 @@ async function insertMigration(
   const id = randomUUID()
   const sourceLabel = body.sourceSiteName
   const sourceAlias = body.sourceSiteUrl.split('/sites/')[1]?.split('/')[0] ?? null
-  // Les groupes du site viennent de l'export des droits, qui dit directement
-  // quels groupes `AG-*` sont posés sur quel site — plutôt que du détour par le
-  // trigramme et le référentiel d'agences. Ce détour coûtait deux sites : `roue`
-  // dessert quatre agences et n'en recevait qu'une, `boul` n'en recevait aucune
-  // faute de trigramme au référentiel. Repli sur le trigramme pour les sites
-  // absents de l'export ; l'opérateur peut toujours imposer la liste.
-  const planGroups = siteAgencyGroupsFor(ximiCodeOf(sourceLabel, sourceAlias)).map(targetGroupName)
+  // La liste relue à l'écran fait foi, même vide. À défaut : export des droits,
+  // puis référentiel d'agences.
   const groupNames =
     body.dynamicGroupNames?.map((n) => n.trim()).filter(Boolean) ??
-    (planGroups.length > 0
-      ? planGroups
-      : agenciesOf(sourceLabel, sourceAlias).map((a) => dynamicGroupNameFor(a.trigramme)))
+    knownSiteGroupNames(sourceLabel, body.sourceSiteUrl)
   const preexisting = !!body.existingTargetSiteUrl?.trim()
 
   await db.insert(ximiMigrations).values({
@@ -240,19 +294,61 @@ async function insertMigration(
 ximiMigrationRouter.post('/', requirePermission('migration:write'), async (c) => {
   const body = await c.req.json<CreateXimiMigrationRequest>()
   if (!body.sourceSiteId || !body.sourceSiteUrl || !body.sourceSiteName) {
-    return c.json({ error: 'Champs requis manquants (sourceSiteId, sourceSiteUrl, sourceSiteName)' }, 400)
+    const msg = 'Champs requis manquants (sourceSiteId, sourceSiteUrl, sourceSiteName)'
+    return c.json({ error: msg, message: msg }, 400)
   }
+  const refuse = (msg: string) => c.json({ error: msg, message: msg }, 409)
+
+  // Deux migrations sur le même site source copieraient tout deux fois.
+  const [known] = await db
+    .select({ id: ximiMigrations.id })
+    .from(ximiMigrations)
+    .where(eq(ximiMigrations.sourceSiteId, body.sourceSiteId))
+    .limit(1)
+  if (known) return refuse('Ce site ONELA est déjà suivi — relance-le depuis sa carte')
+
+  if (!body.analyzeOnly) {
+    const alias = normalizeAlias(
+      body.targetSiteAlias?.trim() ||
+        (body.sourceSiteUrl.split('/sites/')[1]?.split('/')[0] ?? body.sourceSiteName),
+    )
+    const wanted = body.existingTargetSiteUrl?.trim()
+    let found: Awaited<ReturnType<typeof findTargetSiteByUrl>>
+    try {
+      found = await findTargetSiteByUrl(wanted || targetSiteUrlFor(alias))
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      return c.json({ error: msg, message: msg }, 502)
+    }
+    if (wanted && !found?.webUrl) return refuse(`Site introuvable sur le tenant Ouihelp : ${wanted}`)
+    if (!wanted && found) {
+      return refuse(`Le site ${found.webUrl} existe déjà sur Ouihelp — choisis-le comme cible`)
+    }
+    // Deux sources dans une même cible mélangeraient documents et droits.
+    const targetUrl = found?.webUrl ?? targetSiteUrlFor(alias)
+    if ((await usedTargetUrls()).has(normalizeSiteUrl(targetUrl))) {
+      return refuse(`${targetUrl} est déjà la cible d'une autre migration`)
+    }
+    if (wanted) {
+      body.existingTargetSiteUrl = targetUrl
+      body.targetSiteAlias = siteAliasOf(targetUrl) ?? alias
+    }
+  }
+
   const id = await insertMigration(body, c.get('dbUser').email)
   const [created] = await db.select().from(ximiMigrations).where(eq(ximiMigrations.id, id))
   return c.json<XimiMigrationRecord>(toRecord(created!))
 })
 
 // ── Création en lot ───────────────────────────────────────────────────────────
-// Une agence = un site = une ligne. En créer 40 une par une depuis l'UI serait
-// le vrai coût du module : ce endpoint prend la sélection entière.
+// Cible automatique : le site Ouihelp de même URL s'il existe, sinon un site à
+// créer. Un site trouvé par son seul titre est mis de côté : ce rapprochement-là
+// doit être confirmé par l'opérateur.
 ximiMigrationRouter.post('/bulk', requirePermission('migration:write'), async (c) => {
   const body = await c.req.json<{ sites: CreateXimiMigrationRequest[] }>()
-  const list = Array.isArray(body.sites) ? body.sites : []
+  const list = (Array.isArray(body.sites) ? body.sites : []).filter(
+    (s) => s.sourceSiteId && s.sourceSiteUrl && s.sourceSiteName,
+  )
   if (list.length === 0) return c.json({ error: 'Aucun site fourni' }, 400)
 
   const email = c.get('dbUser').email
@@ -261,20 +357,51 @@ ximiMigrationRouter.post('/bulk', requirePermission('migration:write'), async (c
     .from(ximiMigrations)
   const known = new Set(existing.map((e) => e.sourceSiteId))
 
-  const createdIds: string[] = []
+  // Toutes les recherches AVANT la première insertion : un échec Graph ne doit
+  // pas laisser un lot à moitié créé.
+  let planned: Array<{
+    site: CreateXimiMigrationRequest
+    match: Awaited<ReturnType<typeof findEquivalentSite>>
+  }>
+  try {
+    planned = await mapLimit(list, 5, async (site) => ({
+      site,
+      match:
+        site.analyzeOnly || known.has(site.sourceSiteId)
+          ? null
+          : await findEquivalentSite({ name: site.sourceSiteName, webUrl: site.sourceSiteUrl }),
+    }))
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    return c.json({ error: msg, message: msg }, 502)
+  }
+
+  const used = await usedTargetUrls()
+  let created = 0
   const skipped: string[] = []
-  for (const site of list) {
-    if (!site.sourceSiteId || !site.sourceSiteUrl || !site.sourceSiteName) continue
-    // Idempotence : deux migrations sur le même site source dupliqueraient tout
-    // le contenu dans deux sites cibles différents.
+  const toReview: string[] = []
+  for (const { site, match } of planned) {
+    // Deux migrations sur le même site source dupliqueraient tout le contenu.
     if (known.has(site.sourceSiteId)) {
       skipped.push(site.sourceSiteName)
       continue
     }
+    if (!site.analyzeOnly) {
+      const alias = normalizeAlias(siteAliasOf(site.sourceSiteUrl) ?? site.sourceSiteName)
+      const targetUrl = match?.site.webUrl ?? targetSiteUrlFor(alias)
+      if (match?.reason === 'title' || used.has(normalizeSiteUrl(targetUrl))) {
+        toReview.push(site.sourceSiteName)
+        continue
+      }
+      used.add(normalizeSiteUrl(targetUrl))
+      site.existingTargetSiteUrl = match ? targetUrl : undefined
+      site.targetSiteAlias = alias
+    }
     known.add(site.sourceSiteId)
-    createdIds.push(await insertMigration(site, email))
+    await insertMigration(site, email)
+    created++
   }
-  return c.json({ created: createdIds.length, skipped })
+  return c.json<XimiBulkCreateResponse>({ created, skipped, toReview })
 })
 
 // ── Relancer / reprendre ──────────────────────────────────────────────────────

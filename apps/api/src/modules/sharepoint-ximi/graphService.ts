@@ -156,11 +156,22 @@ export async function listAllSites(token: TokenProvider): Promise<SiteInfo[]> {
 
 /** Résout un site par son URL complète (https://host/sites/alias). */
 export async function resolveSiteByUrl(rawUrl: string, token: TokenProvider): Promise<SiteInfo> {
+  const site = await findSiteByUrl(rawUrl, token)
+  if (!site) throw new Error(`Site SharePoint introuvable : ${rawUrl}`)
+  return site
+}
+
+/** Comme `resolveSiteByUrl`, mais renvoie null si le site n'existe pas. */
+export async function findSiteByUrl(
+  rawUrl: string,
+  token: TokenProvider,
+): Promise<SiteInfo | null> {
   const u = new URL(rawUrl.trim())
   const segments = u.pathname.split('/').filter(Boolean)
   let sitePath = ''
   if ((segments[0] === 'sites' || segments[0] === 'teams') && segments[1]) {
-    sitePath = `/${segments[0]}/${encodeURIComponent(segments[1])}`
+    // `pathname` est déjà percent-encodé : ré-encoder doublerait les « % ».
+    sitePath = `/${segments[0]}/${segments[1]}`
   }
   const siteRef = sitePath ? `${u.hostname}:${sitePath}` : u.hostname
   const res = await graphFetch(
@@ -168,7 +179,7 @@ export async function resolveSiteByUrl(rawUrl: string, token: TokenProvider): Pr
     token,
     `resolveSite ${siteRef}`,
   )
-  if (res.status === 404) throw new Error(`Site SharePoint introuvable : ${rawUrl}`)
+  if (res.status === 404) return null
   if (!res.ok) throw new Error(`Graph resolveSite ${res.status}: ${(await res.text()).slice(0, 400)}`)
   return mapSite((await res.json()) as RawSite)
 }
@@ -482,6 +493,101 @@ export async function createTargetFolder(
   throw new Error(`Création dossier cible échouée (${res.status}): ${(await res.text()).slice(0, 300)}`)
 }
 
+/**
+ * Un fichier du même nom existe déjà côté cible. Porté par une erreur typée :
+ * c'est à l'appelant de décider (lier, remplacer, conserver), pas à l'upload.
+ */
+export class TargetFileExists extends Error {
+  constructor(name: string) {
+    super(`« ${name} » existe déjà côté cible`)
+    this.name = 'TargetFileExists'
+  }
+}
+
+export interface TargetChild {
+  id: string
+  isFolder: boolean
+  size: number
+  modifiedMs: number
+}
+
+interface RawTargetChild {
+  id: string
+  name: string
+  size?: number
+  folder?: unknown
+  lastModifiedDateTime?: string
+  fileSystemInfo?: { lastModifiedDateTime?: string }
+}
+
+const CHILD_SELECT = 'id,name,size,folder,lastModifiedDateTime,fileSystemInfo'
+
+function mapTargetChild(r: RawTargetChild): TargetChild {
+  const iso = r.fileSystemInfo?.lastModifiedDateTime ?? r.lastModifiedDateTime
+  return {
+    id: r.id,
+    isFolder: !!r.folder,
+    size: r.size ?? 0,
+    modifiedMs: iso ? Date.parse(iso) || 0 : 0,
+  }
+}
+
+/**
+ * Contenu d'un dossier cible, indexé par nom en minuscules (SharePoint ne
+ * distingue pas la casse). Permet de savoir qu'un fichier est déjà là AVANT de
+ * télécharger la source pour rien.
+ */
+export async function listTargetChildren(
+  driveId: string,
+  parentItemId: string,
+): Promise<Map<string, TargetChild>> {
+  const out = new Map<string, TargetChild>()
+  let url: string | null =
+    `${GRAPH_BASE}/drives/${encodeURIComponent(driveId)}/items/${encodeURIComponent(parentItemId)}/children?$select=${CHILD_SELECT}&$top=200`
+  while (url) {
+    const data: { value: RawTargetChild[]; '@odata.nextLink'?: string } = await graphJson(
+      url,
+      TARGET,
+      'listTargetChildren',
+    )
+    for (const r of data.value) out.set(r.name.toLowerCase(), mapTargetChild(r))
+    url = data['@odata.nextLink'] ?? null
+  }
+  return out
+}
+
+/** Un enfant précis d'un dossier cible, ou null. */
+export async function getTargetChild(
+  driveId: string,
+  parentItemId: string,
+  name: string,
+): Promise<TargetChild | null> {
+  const res = await graphFetch(
+    `${GRAPH_BASE}/drives/${encodeURIComponent(driveId)}/items/${encodeURIComponent(parentItemId)}:/${encodeURIComponent(name)}?$select=${CHILD_SELECT}`,
+    TARGET,
+    `getTargetChild ${name}`,
+  )
+  if (res.status === 404) return null
+  if (!res.ok) {
+    throw new Error(`Lecture de « ${name} » côté cible échouée (${res.status}): ${(await res.text()).slice(0, 200)}`)
+  }
+  return mapTargetChild((await res.json()) as RawTargetChild)
+}
+
+/** Vrai si le dossier cible n'a plus aucun contenu (ou n'existe plus). */
+export async function isTargetFolderEmpty(driveId: string, itemId: string): Promise<boolean> {
+  const res = await graphFetch(
+    `${GRAPH_BASE}/drives/${encodeURIComponent(driveId)}/items/${encodeURIComponent(itemId)}/children?$select=id&$top=1`,
+    TARGET,
+    `isTargetFolderEmpty ${itemId}`,
+  )
+  if (res.status === 404) return true
+  if (!res.ok) {
+    throw new Error(`Lecture du dossier cible échouée (${res.status}): ${(await res.text()).slice(0, 200)}`)
+  }
+  return ((await res.json()) as { value: unknown[] }).value.length === 0
+}
+
 /** Retrouve un enfant par nom sous un parent (reprise / conflit). */
 export async function findChildByName(
   driveId: string,
@@ -540,15 +646,7 @@ export async function uploadSmallFile(params: {
     },
   )
   if (!res.ok) {
-    // 409 sur conflictBehavior=fail : le fichier existe déjà (reprise après
-    // interruption). On récupère son id plutôt que d'en créer un doublon.
-    if (res.status === 409 && !params.replace) {
-      const existing = await findChildByName(driveId, parentItemId, name)
-      if (existing) {
-        await setFileTimes(driveId, existing, times)
-        return existing
-      }
-    }
+    if (res.status === 409 && !params.replace) throw new TargetFileExists(name)
     throw new Error(`Upload cible échoué (${res.status}): ${(await res.text()).slice(0, 300)}`)
   }
   const created = (await res.json()) as { id: string }
@@ -599,10 +697,7 @@ export async function uploadLargeFile(params: {
     },
   )
   if (!sessionRes.ok) {
-    if (sessionRes.status === 409 && !params.replace) {
-      const existing = await findChildByName(driveId, parentItemId, name)
-      if (existing) return existing
-    }
+    if (sessionRes.status === 409 && !params.replace) throw new TargetFileExists(name)
     throw new Error(
       `Session d'upload cible échouée (${sessionRes.status}): ${(await sessionRes.text()).slice(0, 300)}`,
     )
@@ -877,4 +972,69 @@ export async function getTargetItemServerRelativePath(
   )
   if (!d.webUrl) throw new Error(`Item ${itemId} sans webUrl — chemin SharePoint indéterminable`)
   return decodeURIComponent(new URL(d.webUrl).pathname)
+}
+
+// ── Droits lus sur la source ──────────────────────────────────────────────────
+
+export interface ItemGrant {
+  kind: 'group' | 'siteGroup' | 'user'
+  name: string
+  roles: string[]
+}
+
+interface RawIdentity {
+  displayName?: string
+  email?: string
+  loginName?: string
+}
+
+interface RawPermission {
+  roles?: string[]
+  link?: unknown
+  grantedToV2?: {
+    group?: RawIdentity
+    siteGroup?: RawIdentity
+    siteUser?: RawIdentity
+    user?: RawIdentity
+  }
+}
+
+/**
+ * Droits effectifs d'un item (hors liens de partage).
+ *
+ * Un groupe de sécurité Entra posé sur un site est souvent décrit comme un
+ * `siteUser` : seul son nom de connexion (`c:0t.c|tenant|<id>`) le distingue
+ * d'une personne.
+ */
+export async function listItemGrants(
+  driveId: string,
+  itemId: string,
+  token: TokenProvider,
+): Promise<ItemGrant[]> {
+  const out: ItemGrant[] = []
+  let url: string | null =
+    `${GRAPH_BASE}/drives/${encodeURIComponent(driveId)}/items/${encodeURIComponent(itemId)}/permissions`
+  while (url) {
+    const data: { value: RawPermission[]; '@odata.nextLink'?: string } = await graphJson(
+      url,
+      token,
+      'listItemGrants',
+    )
+    for (const p of data.value) {
+      const to = p.grantedToV2
+      if (p.link || !to) continue
+      const roles = p.roles ?? []
+      const isGroupLogin = /^c:0(t\.c|o\.c)\|/i.test(to.siteUser?.loginName ?? '')
+      const group = to.group ?? (isGroupLogin ? to.siteUser : undefined)
+      const person = to.user ?? to.siteUser
+      if (group) out.push({ kind: 'group', name: group.displayName ?? '(groupe)', roles })
+      else if (to.siteGroup) {
+        out.push({ kind: 'siteGroup', name: to.siteGroup.displayName ?? '(groupe SharePoint)', roles })
+      } else if (person) {
+        out.push({ kind: 'user', name: person.email ?? person.displayName ?? '(compte)', roles })
+      }
+    }
+    url = data['@odata.nextLink'] ?? null
+  }
+  return out
 }

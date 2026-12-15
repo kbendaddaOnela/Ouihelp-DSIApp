@@ -41,7 +41,12 @@ import {
   moveOrRenameTarget,
   deleteTargetItem,
   getRootItemId,
+  getTargetChild,
+  listTargetChildren,
+  isTargetFolderEmpty,
+  TargetFileExists,
   type DeltaItem,
+  type TargetChild,
 } from './graphService'
 import {
   createCommunicationSite,
@@ -53,6 +58,7 @@ import {
 import { findGroupByExactName } from './graphService'
 import { applyFolderPlan } from './folderPermissions'
 import { ximiCodeOf } from './ximiSiteMapping'
+import { decideExistingFile } from './targetMatch'
 import { withMem, MEM_BUDGET_BYTES } from '../../lib/memoryBudget'
 import { startPollingLoop, startHeartbeat as startJobHeartbeat, isOrphaned } from '../../lib/workerRuntime'
 
@@ -269,6 +275,9 @@ async function ensureTargetSite(job: XimiMigration): Promise<TargetContext> {
       // répondrait « alias déjà utilisé » et la migration s'arrêterait là.
       if (await siteExists(siteUrl)) {
         console.log(`[ximi] ${job.id}: site ${siteUrl} déjà présent — réutilisé`)
+        // Il peut contenir autre chose que nos fichiers : mêmes précautions que
+        // pour un site choisi par l'opérateur.
+        job.targetPreexisting = true
       } else {
         const created = await createCommunicationSite({
           title: job.targetSiteName ?? job.sourceSiteName,
@@ -289,6 +298,7 @@ async function ensureTargetSite(job: XimiMigration): Promise<TargetContext> {
         targetSiteId: site.id,
         targetSiteName: site.displayName ?? site.name,
         targetDriveId: drive.id,
+        targetPreexisting: job.targetPreexisting,
         siteStatus: 'success',
         siteError: null,
       })
@@ -376,12 +386,11 @@ async function ensurePermissions(job: XimiMigration): Promise<void> {
  * laquelle des documents nominatifs sont déposés dans un dossier encore visible
  * par tous les membres du site.
  *
- * Non bloquante, comme l'attribution au niveau du site. Un échec ici ne laisse
- * rien d'exposé : il PRIVE d'accès les groupes transverses (RH, marketing,
- * finance, direction régionale) pendant que l'agence, membre du site, garde le
- * sien. C'est un manque de droits, pas une fuite — donc pas de quoi arrêter un
- * transfert de plusieurs dizaines de Go. Le statut reste visible sur la carte et
- * l'opération est rejouable seule.
+ * Non bloquante sur un site créé par l'app : personne d'autre n'y a accès. Sur
+ * un site PRÉ-EXISTANT, qui a déjà ses membres, un dossier dont aucun droit n'a
+ * pu être posé arrête la migration avant le transfert : ses documents nominatifs
+ * seraient lisibles par tous ces membres. Un échec partiel, lui, ne fait que
+ * priver d'accès certains groupes. L'opération est rejouable seule.
  */
 async function ensureFolderPermissions(
   job: XimiMigration,
@@ -401,6 +410,7 @@ async function ensureFolderPermissions(
     .set({ folderPermissionStatus: 'running', folderPermissionError: null })
     .where(eq(ximiMigrations.id, job.id))
 
+  let unsecured: string | null = null
   try {
     const alias = fresh.sourceSiteUrl.split('/sites/')[1]?.split('/')[0] ?? null
     const outcome = await applyFolderPlan({
@@ -418,6 +428,9 @@ async function ensureFolderPermissions(
         folderPermissionError: outcome.error,
       })
       .where(eq(ximiMigrations.id, job.id))
+    if (outcome.reports.some((r) => r.status === 'error' && r.applied.length === 0)) {
+      unsecured = outcome.error ?? 'raison inconnue'
+    }
     const done = outcome.reports.filter((r) => r.status === 'success').length
     console.log(
       `[ximi] ${job.id}: droits dossiers → ${outcome.status} (${done}/${outcome.reports.length})`,
@@ -428,7 +441,13 @@ async function ensureFolderPermissions(
       .update(ximiMigrations)
       .set({ folderPermissionStatus: 'error', folderPermissionError: msg.slice(0, 2000) })
       .where(eq(ximiMigrations.id, job.id))
-    console.warn(`[ximi] ${job.id}: droits dossiers échoués (non bloquant):`, msg)
+    console.warn(`[ximi] ${job.id}: droits dossiers échoués:`, msg)
+    unsecured = msg
+  }
+  if (unsecured && fresh.targetPreexisting) {
+    throw new Error(
+      `Transfert non lancé : les dossiers sensibles n'ont pas pu être restreints sur ce site existant — ${unsecured}`,
+    )
   }
 }
 
@@ -567,6 +586,30 @@ async function runTransferPass(
       })
       .where(eq(ximiMigrations.id, job.id))
   }
+
+  /**
+   * Contenu des dossiers cibles, lu une fois par dossier. Réservé aux sites
+   * choisis par l'opérateur, qui peuvent déjà contenir des fichiers ; sur un site
+   * créé par l'app, le 409 de l'upload suffit et évite un appel par dossier.
+   */
+  const targetChildren = new Map<string, Promise<Map<string, TargetChild>>>()
+  const findExisting = async (parentId: string, name: string): Promise<TargetChild | null> => {
+    if (!job.targetPreexisting) return null
+    let listing = targetChildren.get(parentId)
+    if (!listing) {
+      listing = listTargetChildren(target.driveId, parentId)
+      targetChildren.set(parentId, listing)
+      // Un échec de lecture ne doit pas rester en cache pour tout le dossier.
+      listing.catch(() => targetChildren.delete(parentId))
+    }
+    return (await listing).get(name.toLowerCase()) ?? null
+  }
+
+  /** Vrai si ce fichier cible correspond déjà à un AUTRE fichier source. */
+  const trackedIds = new Set(
+    [...state.values()].flatMap((s) => (s.targetItemId && !s.deleted ? [s.targetItemId] : [])),
+  )
+  const isTracked = (targetId: string) => trackedIds.has(targetId)
 
   /** Items dont le parent n'était pas encore connu — rejoués en fin de passe. */
   const deferred: DeltaItem[] = []
@@ -744,7 +787,53 @@ async function runTransferPass(
 
     // ── Nouveau fichier ────────────────────────────────────────────────────
     if (!prev || !prev.targetItemId || prev.deleted) {
-      const targetId = await upload(item.name, false)
+      let existing = await findExisting(parentTargetId, item.name)
+      let targetId: string | null = null
+      if (!existing) {
+        try {
+          targetId = await upload(item.name, false)
+        } catch (err) {
+          if (!(err instanceof TargetFileExists)) throw err
+          existing = await getTargetChild(target.driveId, parentTargetId, item.name)
+          if (!existing) throw err
+        }
+      }
+      if (existing) {
+        // Homonyme déjà rattaché à un autre fichier source : il vient sans doute
+        // d'être renommé dans cette passe, la liste en cache est périmée.
+        if (isTracked(existing.id)) {
+          existing = await getTargetChild(target.driveId, parentTargetId, item.name)
+          if (existing && isTracked(existing.id)) {
+            throw new Error('Nom déjà occupé sur le site Ouihelp par un autre fichier migré')
+          }
+        }
+      }
+      if (existing?.isFolder) {
+        throw new Error('Un dossier du même nom existe déjà sur le site Ouihelp')
+      }
+      if (existing) {
+        const decision = decideExistingFile(
+          { modifiedMs: parseTime(item.lastModifiedDateTime), size },
+          existing,
+        )
+        // Sur un site créé par l'app, l'homonyme ne peut venir que d'une passe
+        // interrompue : rien à protéger, on le rattache.
+        if (decision === 'keep' && job.targetPreexisting) {
+          await upsertItem(
+            job.id,
+            item,
+            null,
+            'skipped',
+            'Version plus récente déjà présente sur le site Ouihelp — conservée, non écrasée',
+          )
+          c.skipped++
+          c.processedBytes += size
+          return true
+        }
+        targetId = decision === 'replace' ? await upload(item.name, true) : existing.id
+      }
+      targetId ??= await upload(item.name, false)
+      trackedIds.add(targetId)
       await upsertItem(job.id, item, targetId, 'success')
       state.set(item.id, {
         targetItemId: targetId,
@@ -807,7 +896,23 @@ async function runTransferPass(
     // erreur — un delta rejoue volontiers des suppressions déjà traitées.
     if (!prev || !prev.targetItemId || prev.deleted) return
     try {
-      await deleteTargetItem(target.driveId, prev.targetItemId)
+      if (prev.isFolder) {
+        // Le site Ouihelp peut contenir des fichiers qui ne viennent pas d'ONELA.
+        // On retire donc d'abord les descendants migrés, puis le dossier
+        // seulement s'il est vide : le supprimer d'un bloc emporterait le reste.
+        for (const [childId, child] of [...state]) {
+          if (child.parentSpItemId === item.id && !child.deleted) {
+            await applyDeletion({ ...item, id: childId, name: child.name ?? item.name })
+          }
+        }
+        if (await isTargetFolderEmpty(target.driveId, prev.targetItemId)) {
+          await deleteTargetItem(target.driveId, prev.targetItemId)
+        } else {
+          console.warn(`[ximi] dossier « ${prev.name} » conservé : contenu propre à Ouihelp`)
+        }
+      } else {
+        await deleteTargetItem(target.driveId, prev.targetItemId)
+      }
       await db
         .update(ximiMigratedItems)
         .set({ status: 'deleted', deletedAt: new Date(), syncedAt: new Date(), errorDetails: null })

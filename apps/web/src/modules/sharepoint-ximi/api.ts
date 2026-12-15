@@ -7,6 +7,9 @@ import type {
   XimiMigrationChangesResponse,
   XimiSourceSitesResponse,
   XimiTargetGroupsResponse,
+  XimiTargetSitesResponse,
+  XimiPreparation,
+  XimiBulkCreateResponse,
   XimiMappingResponse,
 } from '@dsi-app/shared'
 
@@ -16,6 +19,18 @@ export const ximiApi = {
       .get<XimiSourceSitesResponse>(
         `/sharepoint-ximi/source-sites${q ? `?q=${encodeURIComponent(q)}` : ''}`,
       )
+      .then((r) => r.data),
+
+  targetSites: (q: string) =>
+    apiClient
+      .get<XimiTargetSitesResponse>('/sharepoint-ximi/target-sites', { params: { q } })
+      .then((r) => r.data),
+
+  prepare: (site: { id: string; name: string; webUrl: string }) =>
+    apiClient
+      .get<XimiPreparation>('/sharepoint-ximi/prepare', {
+        params: { siteId: site.id, name: site.name, url: site.webUrl },
+      })
       .then((r) => r.data),
 
   targetGroups: (q: string) =>
@@ -33,7 +48,7 @@ export const ximiApi = {
 
   createBulk: (sites: CreateXimiMigrationRequest[]) =>
     apiClient
-      .post<{ created: number; skipped: string[] }>('/sharepoint-ximi/bulk', { sites })
+      .post<XimiBulkCreateResponse>('/sharepoint-ximi/bulk', { sites })
       .then((r) => r.data),
 
   run: (id: string) =>

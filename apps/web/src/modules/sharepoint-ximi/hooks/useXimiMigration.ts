@@ -43,6 +43,26 @@ export function useXimiSourceSites(enabled: boolean) {
   })
 }
 
+export function useXimiTargetSites(query: string, enabled: boolean) {
+  return useQuery({
+    queryKey: ['ximi-target-sites', query],
+    queryFn: () => ximiApi.targetSites(query),
+    enabled,
+    staleTime: 60_000,
+  })
+}
+
+/** Site Ouihelp équivalent et droits proposés pour un site ONELA. */
+export function useXimiPreparation(site: { id: string; name: string; webUrl: string }) {
+  return useQuery({
+    queryKey: ['ximi-preparation', site.id],
+    queryFn: () => ximiApi.prepare(site),
+    staleTime: 60_000,
+    // Une relecture en arrière-plan changerait la proposition sous les yeux.
+    refetchOnWindowFocus: false,
+  })
+}
+
 export function useXimiTargetGroups(query: string, enabled: boolean) {
   return useQuery({
     queryKey: ['ximi-target-groups', query],
@@ -74,8 +94,14 @@ function useXimiMutation<TArgs, TData>(fn: (args: TArgs) => Promise<TData>) {
       void qc.invalidateQueries({ queryKey: ['ximi-mapping'] })
       // Un site nouvellement migré doit apparaître comme tel dans le sélecteur.
       void qc.invalidateQueries({ queryKey: ['ximi-source-sites'] })
+      void qc.invalidateQueries({ queryKey: ['ximi-target-sites'] })
+      void qc.invalidateQueries({ queryKey: ['ximi-preparation'] })
     },
   })
+}
+
+export function useCreateXimiMigration() {
+  return useXimiMutation((req: CreateXimiMigrationRequest) => ximiApi.create(req))
 }
 
 export function useCreateXimiMigrations() {
