@@ -12,13 +12,7 @@
  * ce qui rend la correspondance sûre : on ne devine rien, on remet l'ancien domaine.
  */
 
-/** Domaine initial du tenant ONELA (surchargeable si le nom du tenant diffère). */
-export function onelaInitialDomain(): string {
-  return (process.env['ONELA_INITIAL_DOMAIN'] ?? 'onelaservices.onmicrosoft.com').toLowerCase()
-}
-
-/** Domaine de messagerie historique, celui que connaissent les tables de la DSI App. */
-export const ONELA_MAIL_DOMAIN = 'onela.com'
+import { ONELA_MAIL_DOMAIN, onelaInitialDomain } from '../../integrations/microsoft/onelaDomain'
 
 /**
  * L'adresse remontée par l'agent, puis, si elle est sur le domaine initial du tenant ONELA, la

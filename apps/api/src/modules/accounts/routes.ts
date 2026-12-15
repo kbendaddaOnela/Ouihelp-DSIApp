@@ -1,5 +1,5 @@
 import { Hono } from 'hono'
-import { eq, desc, and, asc, isNotNull } from 'drizzle-orm'
+import { eq, desc, and, asc, inArray, isNotNull } from 'drizzle-orm'
 import { randomUUID } from 'crypto'
 import { authMiddleware } from '../../middleware/auth'
 import { loadUserRole, requirePermission } from '../../middleware/rbac'
@@ -8,6 +8,7 @@ import { getDb } from '../../db/index'
 import { normalizeNamePart } from '../../lib/names'
 import { accountCreations, agencies } from './schema'
 import { provisionBackground, finalizeGoogleBackground, parseDelegateMailboxes } from './provisioning'
+import { newOuihelpUpn, ouihelpUpnVariants, toNewOuihelpUpn } from '../../integrations/microsoft/onelaDomain'
 import { searchGohUsers } from '../../integrations/microsoft/tenantDirectory'
 import { assignLicense, skuDisplayName } from '../../integrations/google/licensing'
 import { resolveGooglePrimaryEmail } from '../../integrations/google/directory'
@@ -205,14 +206,14 @@ accountsRouter.post('/', requirePermission('accounts:write'), async (c) => {
   const displayName = body.displayName?.trim() || `${firstName} ${lastName.toUpperCase()}`
   const localPart = `${normalizeNamePart(firstName)}.${normalizeNamePart(lastName)}`
   const onelaUpn = `${body.emailPrefix.trim().toLowerCase()}${body.emailDomain}`
-  const gohUpn = `${localPart}@mig.onela.com`
+  const gohUpn = newOuihelpUpn(localPart)
   const routingAddress = buildRoutingAddress(onelaUpn)
 
   // Idempotence : refuser si un onboarding existe déjà pour ce compte
   const existing = await db
     .select({ id: accountCreations.id })
     .from(accountCreations)
-    .where(and(eq(accountCreations.gohUpn, gohUpn)))
+    .where(inArray(accountCreations.gohUpn, ouihelpUpnVariants(gohUpn)))
     .limit(1)
   if (existing.length > 0) {
     return c.json({ error: 'conflict', message: `Un onboarding existe déjà pour ${gohUpn}` }, 409)
@@ -413,7 +414,10 @@ accountsRouter.post('/:id/retry', requirePermission('accounts:write'), async (c)
   // du conteneur) ou en 'error' → 'pending' pour un re-run propre. provisionBackground
   // rejoue toute étape != 'success' (idempotent) puis enchaîne la finalisation Google.
   const unstick = (s: string) => (s === 'running' || s === 'error' ? ('pending' as const) : undefined)
+  // Compte pas encore créé, demandé avant la bascule : on le crée en @onela.com.
+  const gohUpn = row.stepCreateGoh === 'success' ? row.gohUpn : toNewOuihelpUpn(row.gohUpn)
   await db.update(accountCreations).set({
+    gohUpn,
     errorDetails: null,
     ...(unstick(row.stepCreateGoh) ? { stepCreateGoh: 'pending' as const } : {}),
     ...(unstick(row.stepSetAttributes) ? { stepSetAttributes: 'pending' as const } : {}),
@@ -423,7 +427,7 @@ accountsRouter.post('/:id/retry', requirePermission('accounts:write'), async (c)
     firstName: row.firstName,
     lastName: row.lastName,
     displayName: row.displayName,
-    gohUpn: row.gohUpn,
+    gohUpn,
     onelaUpn: row.onelaUpn,
     department: row.department ?? '',
     jobTitle: row.jobTitle ?? '',

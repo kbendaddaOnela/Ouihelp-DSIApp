@@ -1,7 +1,8 @@
 import { eq } from 'drizzle-orm'
 import { getDb } from '../../db/index'
 import { migrations, migrationTargets } from './schema'
-import { createGohUser, setGohUserAttributes, checkGohUserExists } from '../../integrations/microsoft/tenantDirectory'
+import { toOnelaTenantAddress } from '../../integrations/microsoft/onelaDomain'
+import { createGohUser, setGohUserAttributes, findExistingGohUpn } from '../../integrations/microsoft/tenantDirectory'
 
 // ── Provisioning Entra en background (séparé pour éviter le timeout HTTP) ────
 // Chaque étape (create / setAttributes / link target) est tracée individuellement :
@@ -36,8 +37,8 @@ export async function provisionAccountBackground(params: {
   if (current.stepCreateAccount !== 'success') {
     await db.update(migrations).set({ stepCreateAccount: 'running' }).where(eq(migrations.id, migrationId))
     try {
-      const exists = await checkGohUserExists(gohUpn)
-      if (exists) throw new Error(`Le compte ${gohUpn} existe déjà dans Entra GOH`)
+      const exists = await findExistingGohUpn(gohUpn)
+      if (exists) throw new Error(`Le compte ${exists} existe déjà dans Entra GOH`)
       const gohUser = await createGohUser({
         givenName, surname, upn: gohUpn, displayName: onelaDisplayName,
         department: onelaDepartment, jobTitle: onelaJobTitle, tempPassword,
@@ -86,11 +87,11 @@ export async function provisionAccountBackground(params: {
         `# Forwarding Exchange ONELA → Google pour ${onelaDisplayName}`,
         `# À exécuter dans Exchange Online PowerShell`,
         `Connect-ExchangeOnline -UserPrincipalName admin@onelaservices.onmicrosoft.com -Device`,
-        `Set-Mailbox -Identity "${onelaEmail}" \\`,
+        `Set-Mailbox -Identity "${toOnelaTenantAddress(onelaEmail)}" \\`,
         `  -ForwardingSMTPAddress "${ext10}" \\`,
         `  -DeliverToMailboxAndForward $true`,
         `# Vérification`,
-        `Get-Mailbox -Identity "${onelaEmail}" | Select ForwardingSMTPAddress, DeliverToMailboxAndForward`,
+        `Get-Mailbox -Identity "${toOnelaTenantAddress(onelaEmail)}" | Select ForwardingSMTPAddress, DeliverToMailboxAndForward`,
       ].join('\n')
 
       await db.update(migrations)

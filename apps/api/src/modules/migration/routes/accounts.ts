@@ -6,6 +6,7 @@ import { requirePermission } from '../../../middleware/rbac'
 import type { RbacVariables } from '../../../middleware/rbac'
 import { getDb } from '../../../db/index'
 import { migrations, migrationTargets } from '../schema'
+import { newOuihelpUpn, toNewOuihelpUpn } from '../../../integrations/microsoft/onelaDomain'
 import { searchOnelaUsers } from '../../../integrations/microsoft/tenantDirectory'
 import { normalizeNamePart } from '../../../lib/names'
 import type { SearchOnelaUsersResponse, MigrateUsersRequest, MigrateExistingRequest, MigrateUsersResponse, MigrationHistoryResponse, MigratedUpnsResponse } from '@dsi-app/shared'
@@ -74,10 +75,10 @@ accountRoutes.post('/run', requirePermission('migration:write'), async (c) => {
 
     const migrationId = randomUUID()
 
-    // Générer UPN GOH : prenom.nom@mig.onela.com (tirets des noms composés conservés)
+    // Générer UPN GOH : prenom.nom@onela.com (tirets des noms composés conservés)
     const firstName = normalizeNamePart(u.givenName)
     const lastName = normalizeNamePart(u.surname)
-    const gohUpn = `${firstName}.${lastName}@mig.onela.com`
+    const gohUpn = newOuihelpUpn(`${firstName}.${lastName}`)
     const onelaDomain = u.onelaEmail.split('@')[1] ?? 'onela.com'
     const ext10 = `${firstName}.${lastName}@onela.fr`
     const ext11 = `${firstName}.${lastName}@${onelaDomain}`
@@ -156,13 +157,15 @@ accountRoutes.post('/:id/retry-provisioning', requirePermission('migration:write
   const ext11 = `${firstName}.${lastName}@${onelaDomain}`
 
   // Reset error fields avant retry
-  await db.update(migrations).set({ errorDetails: null }).where(eq(migrations.id, row.id))
+  // Compte pas encore créé, demandé avant la bascule : on le crée en @onela.com.
+  const gohUpn = needsCreate ? toNewOuihelpUpn(row.gohUpn) : row.gohUpn
+  await db.update(migrations).set({ gohUpn, errorDetails: null }).where(eq(migrations.id, row.id))
 
   void provisionAccountBackground({
     migrationId: row.id,
     givenName: firstName,
     surname: lastName,
-    gohUpn: row.gohUpn,
+    gohUpn,
     onelaEmail: row.onelaEmail,
     onelaUpn: row.onelaUpn,
     onelaDisplayName: row.onelaDisplayName,

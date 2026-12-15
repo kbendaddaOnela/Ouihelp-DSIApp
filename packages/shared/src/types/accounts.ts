@@ -1,7 +1,7 @@
 // Module "Création de comptes" — onboarding d'un nouvel arrivant ONELA.
 //
 // Flux (pendant la période de migration, MX toujours sur Exchange ONELA) :
-//  1. Création du compte sur GOH/Ouihelp (prenom.nom@mig.onela.com) — SCIM → Google
+//  1. Création du compte sur GOH/Ouihelp (prenom.nom@onela.com) — SCIM → Google
 //  2. Création d'un MailUser léger sur Exchange ONELA (prenom.nom@onela.com) dont
 //     l'adresse externe pointe vers prenom.nom@mig.onela.com → l'entrant @onela.com
 //     est routé vers Google, sans licence M365 ni mailbox à décommissionner.

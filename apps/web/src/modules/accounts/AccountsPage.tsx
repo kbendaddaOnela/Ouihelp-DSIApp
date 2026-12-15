@@ -49,9 +49,8 @@ export default function AccountsPage() {
       <div className="flex gap-2 rounded-lg border border-blue-100 bg-blue-50/50 p-3 text-xs text-blue-900">
         <Info className="h-4 w-4 shrink-0 text-blue-500" />
         <p>
-          Le compte est créé sur Ouihelp (<code>prenom.nom@mig.onela.com</code>) puis remonte dans Google via SCIM
-          (5–40 min) où il bascule automatiquement sur l'OU <code>/onela.com</code> avec l'alias
-          <code> prenom.nom@onela.com</code>. Le courrier <code>@onela.com</code> arrive directement chez Google (MX),
+          Le compte est créé sur Ouihelp (<code>prenom.nom@onela.com</code>) puis remonte dans Google via SCIM
+          (5–40 min) où il bascule automatiquement sur l'OU <code>/onela.com</code>. Le courrier <code>@onela.com</code> arrive directement chez Google (MX),
           sans routage par Exchange ONELA.
         </p>
       </div>

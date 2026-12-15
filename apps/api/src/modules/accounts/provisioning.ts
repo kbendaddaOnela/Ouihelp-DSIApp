@@ -3,7 +3,7 @@
 import { eq } from 'drizzle-orm'
 import { getDb } from '../../db/index'
 import { accountCreations } from './schema'
-import { createGohUser, setGohUserAttributes, setGohUserManager, checkGohUserExists } from '../../integrations/microsoft/tenantDirectory'
+import { createGohUser, setGohUserAttributes, setGohUserManager, findExistingGohUpn } from '../../integrations/microsoft/tenantDirectory'
 import { findGooglePrimaryEmail, resolveGooglePrimaryEmail, moveUserToOu, addGoogleAlias } from '../../integrations/google/directory'
 import { ensureSendAs, setSendAsAsDefault } from '../../integrations/google/gmailSettings'
 import { ensureGmailDelegate } from '../../integrations/google/users'
@@ -56,8 +56,9 @@ export async function provisionBackground(id: string, p: ProvisionParams) {
   if (current.stepCreateGoh !== 'success') {
     await db.update(accountCreations).set({ stepCreateGoh: 'running' }).where(eq(accountCreations.id, id))
     try {
-      if (await checkGohUserExists(p.gohUpn)) {
-        throw new Error(`Le compte ${p.gohUpn} existe déjà dans Entra GOH`)
+      const existing = await findExistingGohUpn(p.gohUpn)
+      if (existing) {
+        throw new Error(`Le compte ${existing} existe déjà dans Entra GOH`)
       }
       const gohUser = await createGohUser({
         givenName: p.firstName,

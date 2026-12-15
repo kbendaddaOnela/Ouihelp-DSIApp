@@ -7,7 +7,7 @@ const assignmentType = ['Siège', 'Agence'] as const
  * Création de comptes (onboarding nouvel arrivant ONELA).
  *
  * Flux tracé par étapes :
- *  1. stepCreateGoh       — création du compte GOH/Ouihelp (prenom.nom@mig.onela.com)
+ *  1. stepCreateGoh       — création du compte GOH/Ouihelp (prenom.nom@onela.com)
  *  2. stepSetAttributes   — ext10/ext11 + manager
  *  3. stepOnelaRouting    — MailContact Exchange ONELA (route onela.com → Google)
  *  4. stepGoogleProvision — détection SCIM (le compte remonte dans Google, 5-40 min)
