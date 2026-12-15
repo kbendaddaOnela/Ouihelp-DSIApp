@@ -60,7 +60,7 @@ export const SOURCE_GROUP_ALIASES: Record<string, string> = {
  */
 export const ONELA_TO_OUIHELP_UPN: Record<string, string> = {
   'cmarmouze@onela.com': 'cathy.marmouze@mig.onela.com',
-  'crenard@onela.com': 'catherine.renard@mig.onela.com',
+  'crenard@onela.com': 'catherine.sadot@onela.com',
 }
 
 /** Vrai si le principal est un utilisateur (et non un groupe de sécurité). */
