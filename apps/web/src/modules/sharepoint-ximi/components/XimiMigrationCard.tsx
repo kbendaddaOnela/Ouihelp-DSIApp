@@ -66,6 +66,7 @@ const STEP_LABELS: Record<XimiStepStatus, string> = {
 
 export function XimiMigrationCard({ migration: m }: { migration: XimiMigrationRecord }) {
   const [showChanges, setShowChanges] = useState(false)
+  const [showErrors, setShowErrors] = useState(false)
   const [editingLabel, setEditingLabel] = useState<string | null>(null)
   const run = useRunXimiMigration()
   const pause = usePauseXimiMigration()
@@ -91,6 +92,8 @@ export function XimiMigrationCard({ migration: m }: { migration: XimiMigrationRe
       : total > 0
         ? Math.round(((m.migratedItems + m.skippedItems) / total) * 100)
         : 0
+  const problems = m.failedItems + m.skippedItems
+  const remaining = Math.max(0, total - m.migratedItems - problems)
   const scanPct = total > 0 ? Math.min(100, Math.round((m.scannedItems / total) * 100)) : 0
 
   return (
@@ -336,7 +339,9 @@ export function XimiMigrationCard({ migration: m }: { migration: XimiMigrationRe
 
       {m.errorDetails && (
         <div className="mt-3 rounded bg-gray-50 px-3 py-2 text-xs text-gray-700">
-          {m.errorDetails}
+          {m.status === 'paused' && remaining > 0
+            ? `En pause, migration non terminée : il reste ${remaining.toLocaleString('fr-FR')} fichier(s) à copier. « Reprendre » continue là où elle s'est arrêtée et retente les échecs.`
+            : m.errorDetails}
         </div>
       )}
 
@@ -412,6 +417,15 @@ export function XimiMigrationCard({ migration: m }: { migration: XimiMigrationRe
             {showChanges ? 'Masquer' : 'Voir'} les changements
           </button>
         )}
+        {!m.analyzeOnly && problems > 0 && (
+          <button
+            onClick={() => setShowErrors((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded border border-red-200 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50"
+          >
+            <AlertTriangle className="h-3.5 w-3.5" />
+            {showErrors ? 'Masquer' : 'Voir'} les fichiers non copiés ({problems.toLocaleString('fr-FR')})
+          </button>
+        )}
         <div className="ml-auto flex items-center gap-2">
           {!m.archived ? (
             <button
@@ -455,7 +469,63 @@ export function XimiMigrationCard({ migration: m }: { migration: XimiMigrationRe
         </div>
       </div>
 
+      {showErrors && <ErrorsPanel migrationId={m.id} />}
       {showChanges && <ChangesPanel migrationId={m.id} />}
+    </div>
+  )
+}
+
+/** Fichiers en échec ou ignorés, avec leur chemin et la raison. */
+function ErrorsPanel({ migrationId }: { migrationId: string }) {
+  const { data, isLoading, isError } = useQuery({
+    queryKey: ['ximi-errors', migrationId],
+    queryFn: () => ximiApi.errors(migrationId),
+    staleTime: 10_000,
+  })
+
+  if (isLoading) {
+    return (
+      <div className="mt-3 flex items-center gap-2 text-xs text-gray-500">
+        <Loader2 className="h-3.5 w-3.5 animate-spin" /> Chargement des échecs…
+      </div>
+    )
+  }
+  if (isError || !data) {
+    return <p className="mt-3 text-xs text-red-600">La liste des échecs n’a pas pu être chargée.</p>
+  }
+
+  const sections = [
+    { title: 'En échec', items: data.errors, cls: 'text-red-700' },
+    { title: 'Ignorés', items: data.skipped, cls: 'text-amber-700' },
+  ].filter((s) => s.items.length > 0)
+
+  return (
+    <div className="mt-3 space-y-3 rounded border border-gray-100 bg-gray-50 p-3">
+      {sections.length === 0 && <p className="text-xs text-gray-500">Aucun échec enregistré.</p>}
+      {sections.map((s) => (
+        <div key={s.title}>
+          <p className={`mb-1 text-xs font-semibold ${s.cls}`}>
+            {s.title} — {s.items.length.toLocaleString('fr-FR')}
+          </p>
+          <ul className="max-h-64 space-y-2 overflow-y-auto text-xs">
+            {s.items.slice(0, 200).map((i) => (
+              <li key={i.id}>
+                <p className="break-words text-gray-800">
+                  {i.spPath ?? i.name}
+                  {i.isFolder && ' (dossier)'}
+                  {i.sizeBytes ? (
+                    <span className="text-gray-400"> · {fmtBytes(i.sizeBytes)}</span>
+                  ) : null}
+                </p>
+                <p className="break-words text-gray-500">{i.errorDetails ?? 'Raison inconnue'}</p>
+              </li>
+            ))}
+          </ul>
+          {s.items.length > 200 && (
+            <p className="mt-1 text-xs text-gray-400">Seuls les 200 premiers sont affichés.</p>
+          )}
+        </div>
+      ))}
     </div>
   )
 }

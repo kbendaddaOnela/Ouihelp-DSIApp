@@ -31,6 +31,7 @@ import {
   TARGET,
   DeltaResyncRequired,
   getDefaultDrive,
+  getDeltaItem,
   resolveSiteByUrl,
   walkDelta,
   downloadContent,
@@ -613,8 +614,11 @@ async function runTransferPass(
 
   /** Items dont le parent n'était pas encore connu — rejoués en fin de passe. */
   const deferred: DeltaItem[] = []
+  /** Items déjà vus pendant cette passe — inutile de les relire pour les retenter. */
+  const seen = new Set<string>()
 
   const applyPage = async (items: DeltaItem[]): Promise<void> => {
+    for (const it of items) seen.add(it.id)
     if (STOP_SIGNALS.has(job.id)) {
       stopped = true
       return
@@ -959,6 +963,51 @@ async function runTransferPass(
     } else {
       throw err
     }
+  }
+
+  // Échecs des passes précédentes. Le delta ne renvoie que ce qui a CHANGÉ côté
+  // source : sans cette reprise, un fichier en échec et jamais modifié depuis ne
+  // serait plus retenté, et manquerait sur Ouihelp alors que la passe se termine
+  // « avec succès ».
+  if (!stopped && !resyncNeeded) {
+    const retry: DeltaItem[] = []
+    for (const r of rows) {
+      if (r.status !== 'error' || seen.has(r.spItemId)) continue
+      if (STOP_SIGNALS.has(job.id)) {
+        stopped = true
+        break
+      }
+      try {
+        const item = await getDeltaItem(sourceDriveId, r.spItemId, SOURCE)
+        if (item) {
+          retry.push(item)
+        } else if (r.targetItemId) {
+          // Supprimé d'ONELA entre-temps, mais déjà copié : on répercute.
+          await applyDeletion({
+            id: r.spItemId,
+            name: r.name ?? '(sans nom)',
+            isFolder: r.isFolder,
+            isRoot: false,
+            deleted: true,
+            size: r.sizeBytes,
+            parentId: r.parentSpItemId,
+            parentPath: '',
+            createdDateTime: null,
+            lastModifiedDateTime: null,
+            cTag: null,
+          })
+        } else {
+          // Supprimé d'ONELA sans avoir jamais été copié : plus rien à signaler.
+          await db.delete(ximiMigratedItems).where(eq(ximiMigratedItems.id, r.id))
+        }
+      } catch (err) {
+        // Relecture impossible : la ligne garde son erreur, elle sera reprise à
+        // la passe suivante — mais celle-ci ne doit pas se dire réussie.
+        c.failed++
+        console.warn(`[ximi] reprise de ${r.name} impossible:`, err)
+      }
+    }
+    if (!stopped && retry.length > 0) await applyPage(retry)
   }
 
   // Reports : items vus avant leur parent. Plusieurs tours car un report peut

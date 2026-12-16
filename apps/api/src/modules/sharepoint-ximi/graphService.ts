@@ -386,6 +386,24 @@ export async function walkDelta(
   return { nextDeltaToken }
 }
 
+/** Relit un item par son id. null = il n'existe plus. */
+export async function getDeltaItem(
+  driveId: string,
+  itemId: string,
+  token: TokenProvider,
+): Promise<DeltaItem | null> {
+  const res = await graphFetch(
+    `${GRAPH_BASE}/drives/${encodeURIComponent(driveId)}/items/${encodeURIComponent(itemId)}?$select=${DELTA_SELECT}`,
+    token,
+    `getDeltaItem ${itemId}`,
+  )
+  if (res.status === 404) return null
+  if (!res.ok) {
+    throw new Error(`Relecture source échouée (${res.status}): ${(await res.text()).slice(0, 200)}`)
+  }
+  return mapDeltaItem((await res.json()) as RawDriveItem)
+}
+
 /** Le jeton delta n'est plus valide : il faut refaire une énumération complète. */
 export class DeltaResyncRequired extends Error {
   constructor() {
@@ -618,67 +636,45 @@ export async function getRootItemId(
 }
 
 /**
- * Upload « simple » (un seul PUT) — réservé aux petits fichiers.
- * Graph plafonne ce mode à 250 Mo, mais on bascule bien avant en session
- * résumable : un PUT unique n'est pas reprenable et un échec à 200 Mo coûte
- * l'intégralité du transfert.
- */
-export async function uploadSmallFile(params: {
-  driveId: string
-  parentItemId: string
-  name: string
-  body: Buffer
-  times: FileTimes
-  /** true = remplacer le contenu d'un fichier existant (passe delta) */
-  replace?: boolean
-}): Promise<string> {
-  const { driveId, parentItemId, name, body, times } = params
-  const conflict = params.replace ? 'replace' : 'fail'
-  const res = await graphFetch(
-    `${GRAPH_BASE}/drives/${encodeURIComponent(driveId)}/items/${encodeURIComponent(parentItemId)}:/${encodeURIComponent(name)}:/content?@microsoft.graph.conflictBehavior=${conflict}`,
-    TARGET,
-    `uploadSmallFile ${name}`,
-    {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body,
-      timeoutMs: 600_000,
-    },
-  )
-  if (!res.ok) {
-    if (res.status === 409 && !params.replace) throw new TargetFileExists(name)
-    throw new Error(`Upload cible échoué (${res.status}): ${(await res.text()).slice(0, 300)}`)
-  }
-  const created = (await res.json()) as { id: string }
-  await setFileTimes(driveId, created.id, times)
-  return created.id
-}
-
-/**
  * Taille des morceaux d'un upload résumable. Graph EXIGE un multiple de
  * 320 Kio pour tous les morceaux sauf le dernier — un morceau mal aligné fait
  * échouer la session entière. 20 × 320 Kio = 6,25 Mio.
  */
 const CHUNK_SIZE = 20 * 320 * 1024
 
-/**
- * Upload EN FLUX via session résumable (gros fichiers, mémoire constante).
- *
- * `openStream` est une FACTORY, pas un flux : la session résumable doit être
- * créée AVANT d'ouvrir la source. Un flux Graph ouvert puis laissé inactif
- * pendant la négociation de session est fermé par le serveur de stockage — c'est
- * le bug « 0 octets envoyés sur N annoncés » du module Drive.
- */
-export async function uploadLargeFile(params: {
+interface UploadTarget {
   driveId: string
   parentItemId: string
   name: string
-  size: number
-  openStream: () => Promise<ReadableStream<Uint8Array>>
   times: FileTimes
+  /** true = remplacer le contenu d'un fichier existant (passe delta) */
   replace?: boolean
-}): Promise<string> {
-  const { driveId, parentItemId, name, size, openStream, times } = params
+}
+
+/** Vrai si SharePoint a bien retenu les dates demandées (à 2 s près). */
+export function timesMatch(
+  wanted: FileTimes,
+  got: { createdDateTime?: string; lastModifiedDateTime?: string } | undefined,
+): boolean {
+  const same = (w: string | null, g: string | undefined) =>
+    !w || (!!g && Math.abs(Date.parse(w) - Date.parse(g)) <= 2000)
+  return (
+    same(wanted.createdDateTime, got?.createdDateTime) &&
+    same(wanted.lastModifiedDateTime, got?.lastModifiedDateTime)
+  )
+}
+
+/**
+ * Ouvre une session d'upload qui porte déjà les dates d'origine.
+ *
+ * Les dates voyagent AVEC le contenu, et non dans un PATCH qui suit : sur
+ * SharePoint, modifier les dates d'un fichier crée une nouvelle version, et
+ * chaque version compte pour la taille entière du fichier. Le PATCH
+ * systématique doublait donc l'espace occupé par les sites migrés. Il ne reste
+ * qu'en secours, quand SharePoint n'a pas retenu les dates.
+ */
+async function openUploadSession(params: UploadTarget & { size: number }) {
+  const { driveId, parentItemId, name, size, times } = params
   const item: Record<string, unknown> = {
     '@microsoft.graph.conflictBehavior': params.replace ? 'replace' : 'fail',
     name,
@@ -704,45 +700,122 @@ export async function uploadLargeFile(params: {
   }
   const { uploadUrl } = (await sessionRes.json()) as { uploadUrl: string }
 
-  // La source n'est ouverte QU'ICI, session prête.
-  const stream = await openStream()
-  const reader = stream.getReader()
   let offset = 0
+  let created: {
+    id: string
+    fileSystemInfo?: { createdDateTime?: string; lastModifiedDateTime?: string }
+  } | null = null
+
+  return {
+    /** Envoie un morceau aligné, avec retry (5xx et coupures réseau). */
+    async send(buf: Buffer): Promise<void> {
+      const start = offset
+      const end = offset + buf.byteLength - 1
+      let delay = 2000
+      for (let attempt = 1; ; attempt++) {
+        let res: Response | null = null
+        try {
+          res = await fetchWithTimeout(uploadUrl, {
+            method: 'PUT',
+            headers: {
+              'Content-Length': String(buf.byteLength),
+              'Content-Range': `bytes ${start}-${end}/${size}`,
+            },
+            body: buf,
+            timeoutMs: 900_000,
+          })
+        } catch (e) {
+          if (attempt >= MAX_ATTEMPTS) throw e
+        }
+        if (res) {
+          if (res.status === 200 || res.status === 201) {
+            created = (await res.json()) as NonNullable<typeof created>
+            offset = end + 1
+            return
+          }
+          if (res.status === 202) {
+            offset = end + 1
+            return
+          }
+          // Le conflit de nom peut n'être signalé qu'au dernier morceau.
+          if (res.status === 409 && !params.replace) throw new TargetFileExists(name)
+          if (!RETRYABLE.has(res.status) || attempt >= MAX_ATTEMPTS) {
+            throw new Error(
+              `Morceau ${start}-${end} refusé (${res.status}): ${(await res.text()).slice(0, 200)}`,
+            )
+          }
+        }
+        const retryAfter = Number(res?.headers.get('Retry-After') ?? 0) * 1000
+        await new Promise((r) => setTimeout(r, Math.max(delay, retryAfter || 0)))
+        delay = Math.min(delay * 2, 30_000)
+      }
+    },
+
+    /** Vérifie que Graph a confirmé le fichier, et ses dates. Renvoie son id. */
+    async finish(): Promise<string> {
+      if (!created) {
+        throw new Error(
+          `Upload terminé sans confirmation de Graph (${offset} octets envoyés sur ${size} annoncés)`,
+        )
+      }
+      if (!timesMatch(times, created.fileSystemInfo)) {
+        console.warn(`[ximi] dates non retenues à l'envoi de ${name} — correction séparée`)
+        await setFileTimes(driveId, created.id, times)
+      }
+      return created.id
+    },
+  }
+}
+
+/** Upload d'un fichier déjà en mémoire. */
+export async function uploadSmallFile(params: UploadTarget & { body: Buffer }): Promise<string> {
+  const { driveId, parentItemId, name, body, times } = params
+  if (body.byteLength > 0) {
+    const session = await openUploadSession({ ...params, size: body.byteLength })
+    for (let at = 0; at < body.byteLength; at += CHUNK_SIZE) {
+      await session.send(body.subarray(at, at + CHUNK_SIZE))
+    }
+    return session.finish()
+  }
+
+  // Fichier vide : une session exige au moins un octet, d'où le PUT direct.
+  const conflict = params.replace ? 'replace' : 'fail'
+  const res = await graphFetch(
+    `${GRAPH_BASE}/drives/${encodeURIComponent(driveId)}/items/${encodeURIComponent(parentItemId)}:/${encodeURIComponent(name)}:/content?@microsoft.graph.conflictBehavior=${conflict}`,
+    TARGET,
+    `uploadSmallFile ${name}`,
+    { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body },
+  )
+  if (!res.ok) {
+    if (res.status === 409 && !params.replace) throw new TargetFileExists(name)
+    throw new Error(`Upload cible échoué (${res.status}): ${(await res.text()).slice(0, 300)}`)
+  }
+  const created = (await res.json()) as { id: string }
+  await setFileTimes(driveId, created.id, times)
+  return created.id
+}
+
+/**
+ * Upload EN FLUX (gros fichiers, mémoire constante).
+ *
+ * `openStream` est une FACTORY, pas un flux : la session résumable doit être
+ * créée AVANT d'ouvrir la source. Un flux Graph ouvert puis laissé inactif
+ * pendant la négociation de session est fermé par le serveur de stockage — c'est
+ * le bug « 0 octets envoyés sur N annoncés » du module Drive.
+ */
+export async function uploadLargeFile(
+  params: UploadTarget & {
+    size: number
+    openStream: () => Promise<ReadableStream<Uint8Array>>
+  },
+): Promise<string> {
+  const session = await openUploadSession(params)
+
+  // La source n'est ouverte QU'ICI, session prête.
+  const stream = await params.openStream()
+  const reader = stream.getReader()
   let parts: Buffer[] = []
   let partsLen = 0
-  let createdId: string | null = null
-
-  /** Envoie un morceau aligné, avec retry (les 5xx d'un upload sont fréquents). */
-  const flush = async (buf: Buffer): Promise<void> => {
-    const start = offset
-    const end = offset + buf.byteLength - 1
-    let delay = 2000
-    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-      const res = await fetchWithTimeout(uploadUrl, {
-        method: 'PUT',
-        headers: {
-          'Content-Length': String(buf.byteLength),
-          'Content-Range': `bytes ${start}-${end}/${size}`,
-        },
-        body: buf,
-        timeoutMs: 900_000,
-      })
-      if (res.status === 200 || res.status === 201) {
-        createdId = ((await res.json()) as { id: string }).id
-        offset = end + 1
-        return
-      }
-      if (res.status === 202) {
-        offset = end + 1
-        return
-      }
-      if (!RETRYABLE.has(res.status) || attempt === MAX_ATTEMPTS) {
-        throw new Error(`Morceau ${start}-${end} refusé (${res.status}): ${(await res.text()).slice(0, 200)}`)
-      }
-      await new Promise((r) => setTimeout(r, delay))
-      delay = Math.min(delay * 2, 30_000)
-    }
-  }
 
   try {
     for (;;) {
@@ -755,31 +828,25 @@ export async function uploadLargeFile(params: {
       // en O(n²) et devient le goulot d'étranglement sur un fichier de 1 Go.
       while (partsLen >= CHUNK_SIZE) {
         const merged = Buffer.concat(parts, partsLen)
-        await flush(merged.subarray(0, CHUNK_SIZE))
+        await session.send(merged.subarray(0, CHUNK_SIZE))
         const rest = merged.subarray(CHUNK_SIZE)
         parts = rest.byteLength > 0 ? [Buffer.from(rest)] : []
         partsLen = rest.byteLength
       }
       if (done) break
     }
-    if (partsLen > 0) await flush(Buffer.concat(parts, partsLen))
+    if (partsLen > 0) await session.send(Buffer.concat(parts, partsLen))
   } finally {
     reader.releaseLock()
   }
-
-  if (!createdId) {
-    throw new Error(
-      `Upload streamé terminé sans confirmation de Graph (${offset} octets envoyés sur ${size} annoncés)`,
-    )
-  }
-  await setFileTimes(driveId, createdId, times)
-  return createdId
+  return session.finish()
 }
 
 /**
- * Réapplique les dates d'origine. La session d'upload les pose déjà via
- * `fileSystemInfo`, mais SharePoint les écrase parfois à la finalisation :
- * ce PATCH de sécurité est le même filet que le module Drive.
+ * Réapplique les dates d'origine par un PATCH séparé.
+ *
+ * À réserver aux cas où l'upload ne les a pas posées : sur SharePoint, cet appel
+ * crée une version de plus, qui compte pour la taille entière du fichier.
  */
 export async function setFileTimes(
   driveId: string,
